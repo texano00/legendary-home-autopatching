@@ -17,6 +17,7 @@ fi
 : "${HEALTH_INTERVAL:=5}"
 : "${HEALTH_POLICY:=running}"
 : "${STABLE_SECONDS:=60}"
+: "${ONLY_RUNNING_PROJECTS:=1}"
 : "${SKOPEO_AUTHFILE:=/root/.docker/config.json}"
 : "${TELEGRAM_CONF:=/etc/telegram-alert.conf}"
 : "${EXCLUDE_DIRS:=.git node_modules vendor data database databases volume volumes backup backups cache caches logs lost+found}"
@@ -32,6 +33,7 @@ DRY_RUN=0
 FAILED=0
 UPDATED=0
 SKIPPED=0
+IGNORED=0
 RUN_ID="$(date '+%Y%m%d-%H%M%S')"
 
 # Current project context, populated by process_project().
@@ -54,17 +56,19 @@ project_version() {
 
 usage() {
   cat <<'EOF'
-Usage: docker-compose-patch [--dry-run] [--version] [--help]
+Usage: docker-compose-patch [--dry-run] [--include-stopped] [--version] [--help]
 
-  --dry-run  Analyse projects and print the planned image updates, change nothing
-  --version  Print the package version
-  --help     Show this help
+  --dry-run          Analyse projects and print the planned image updates, change nothing
+  --include-stopped  Also process projects without running containers
+  --version          Print the package version
+  --help             Show this help
 EOF
 }
 
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
+    --include-stopped) ONLY_RUNNING_PROJECTS=0 ;;
     --version) echo "docker-compose-patch $(project_version)"; exit 0 ;;
     --help|-h) usage; exit 0 ;;
     *) echo "Unknown argument: $arg" >&2; usage >&2; exit 2 ;;
@@ -77,6 +81,10 @@ case "$HEALTH_POLICY" in
 esac
 if [[ ! "$STABLE_SECONDS" =~ ^[0-9]+$ ]]; then
   echo "Invalid STABLE_SECONDS '${STABLE_SECONDS}' (expected a number of seconds)" >&2
+  exit 2
+fi
+if [[ "$ONLY_RUNNING_PROJECTS" != "0" && "$ONLY_RUNNING_PROJECTS" != "1" ]]; then
+  echo "Invalid ONLY_RUNNING_PROJECTS '${ONLY_RUNNING_PROJECTS}' (expected 0|1)" >&2
   exit 2
 fi
 
@@ -460,6 +468,22 @@ process_project() {
 
   log "Inspecting project=${project} dir=${dir} files=${CUR_FILES[*]}"
 
+  # By default only stacks that are actually running are worth patching.
+  # A failing 'compose ps' (for example a broken file) falls through to the
+  # validation step below so the error is still reported.
+  if (( ONLY_RUNNING_PROJECTS )); then
+    local running_ids
+    if running_ids="$(compose ps -q --status running 2>/dev/null)"; then
+      if [[ -z "$running_ids" ]]; then
+        log "IGNORE project=${project} (${dir}): no running containers (ONLY_RUNNING_PROJECTS=1)"
+        IGNORED=$((IGNORED + 1))
+        return 0
+      fi
+    else
+      log "WARNING: cannot list containers for ${project}; falling back to configuration validation"
+    fi
+  fi
+
   local config_error
   if ! config_error="$(compose config -q 2>&1)"; then
     FAILED=$((FAILED + 1))
@@ -542,7 +566,7 @@ VERIFICATION: running and stable for ${STABLE_SECONDS}s (policy=${HEALTH_POLICY}
   return 0
 }
 
-log "Docker patching started; root=${COMPOSE_ROOT}; max_depth=${MAX_DEPTH}; dry_run=${DRY_RUN}; policy=${HEALTH_POLICY}; stable=${STABLE_SECONDS}s"
+log "Docker patching started; root=${COMPOSE_ROOT}; max_depth=${MAX_DEPTH}; dry_run=${DRY_RUN}; policy=${HEALTH_POLICY}; stable=${STABLE_SECONDS}s; only_running=${ONLY_RUNNING_PROJECTS}"
 
 projects="$(discover_projects "$COMPOSE_ROOT")" || { log "Discovery failed; aborting"; exit 1; }
 if [[ -z "$projects" ]]; then
@@ -565,5 +589,5 @@ $(printf -- '- %s\n' "${SKIP_REASONS[@]}")
 ACTION: pull the missing images once on this host, or exclude the project/file"
 fi
 
-log "Docker patching finished; updated_projects=${UPDATED}; failed_projects=${FAILED}; skipped_projects=${SKIPPED}"
+log "Docker patching finished; updated_projects=${UPDATED}; failed_projects=${FAILED}; skipped_projects=${SKIPPED}; ignored_projects=${IGNORED}"
 exit "$(( FAILED > 0 ? 1 : 0 ))"

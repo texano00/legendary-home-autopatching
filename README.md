@@ -12,6 +12,7 @@ maintenance, plus a combined weekly Telegram report.
 - One project per directory. When a directory contains several matching files
   they are merged into one project as an overlay chain, base file first,
   remaining files alphabetically after it (`-f base -f overlay ...`)
+- Only projects with running containers are patched (`ONLY_RUNNING_PROJECTS=1`)
 - File-level exclusions (`EXCLUDE_FILE_PATTERNS`): none by default
 - Excluded directory names: `.git`, `node_modules`, `vendor`, `data`, `database`,
   `databases`, `volume`, `volumes`, `backup`, `backups`, `cache`, `caches`,
@@ -47,6 +48,11 @@ Rules:
    Compose file list.
 5. `--dry-run` logs the exact file list of every discovered project, so the
    discovery result can be verified before anything is changed.
+6. With `ONLY_RUNNING_PROJECTS=1` (default) a project is only considered when
+   `docker compose ps --status running` returns at least one container. Stopped
+   stacks are logged as `IGNORE project=...` and counted separately (they are
+   not failures). Use `--include-stopped` or `ONLY_RUNNING_PROJECTS=0` to patch
+   stopped stacks as well.
 
 ## Important behavior and limitations
 
@@ -323,6 +329,7 @@ cd debian-fleet-patching-<version> && sudo ./install.sh
 | `EXCLUDE_DIRS` | `.git node_modules vendor data database ...` | Directory basenames never scanned |
 | `HEALTH_POLICY` | `running` | `running` = containers must stay up for `STABLE_SECONDS`, healthchecks ignored; `strict` = a `healthy` healthcheck is required too |
 | `STABLE_SECONDS` | `60` | Seconds all containers must stay running before a patch is accepted (`0` disables) |
+| `ONLY_RUNNING_PROJECTS` | `1` | `1` = only patch projects with running containers, `0` = all discovered projects |
 | `HEALTH_TIMEOUT` | `180` | Maximum seconds to wait for verification |
 | `HEALTH_INTERVAL` | `5` | Seconds between health polls |
 | `SKOPEO_AUTHFILE` | `/root/.docker/config.json` | Registry credentials file for `skopeo` (ignored when it does not exist) |
