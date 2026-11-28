@@ -5,9 +5,13 @@
 # docker-patch-upgrade, because it holds a secret and may already be shared
 # with an existing /usr/local/sbin/daily-maintenance setup.
 #
-# Fill in the three values, then test the path with:
+# Fill in the two values, then test the path with:
 #   sudo /usr/local/sbin/weekly-patch-report --test
+#
+# TELEGRAM_SERVER_NAME is prefilled with this host's name so it can be left
+# untouched. Replace it with a fixed label (for example "prod-fleet") only if
+# you want the alerts to show something other than the hostname.
 
 TELEGRAM_BOT_TOKEN=""
 TELEGRAM_CHAT_ID=""
-TELEGRAM_SERVER_NAME=""
+TELEGRAM_SERVER_NAME="$(hostname)"

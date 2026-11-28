@@ -90,7 +90,8 @@ Rules:
 - A Telegram bot token and chat id. They live in `/etc/telegram-alert.conf`
   (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_SERVER_NAME`); `install.sh`
   creates that file with mode `0600` from `telegram-alert.conf.example` when it
-  does not exist yet
+  does not exist yet. Only the token and the chat id need to be filled in —
+  `TELEGRAM_SERVER_NAME` is prefilled with the host name and can stay as is
 - Outbound HTTPS access to Telegram and container registries
 - A local RepoDigest for every deployed image (the image must have been pulled
   at least once on this host)
@@ -199,7 +200,11 @@ Behaviour:
 
 - `install.sh` (and therefore `docker-patch-upgrade`) creates
   `/etc/telegram-alert.conf` from the template with mode `0600` **only when the
-  file is missing**, then reports whether the three values are filled in.
+  file is missing**, then reports whether the bot token and chat id are filled
+  in.
+- `TELEGRAM_SERVER_NAME` in the template is `"$(hostname)"`, so the alert header
+  shows the machine name without any editing. Edit it only if you want a fixed
+  label instead. Empty values fall back to the host name at runtime as well.
 - An existing file is never replaced, so upgrades cannot wipe your token.
 - The path is configurable with `TELEGRAM_CONF` in `/etc/default/docker-patch`
   (or in the environment) if you keep credentials somewhere else.

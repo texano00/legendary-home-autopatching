@@ -58,7 +58,8 @@ fi
 if (( telegram_ready )); then
   echo "Telegram credentials found in ${TELEGRAM_CONF}."
 else
-  echo "ACTION REQUIRED: fill TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID and TELEGRAM_SERVER_NAME in ${TELEGRAM_CONF}."
+  echo "ACTION REQUIRED: fill TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in ${TELEGRAM_CONF}."
+  echo "                 TELEGRAM_SERVER_NAME already defaults to this host's name."
   echo "Test it with: sudo /usr/local/sbin/weekly-patch-report --test"
 fi
 
