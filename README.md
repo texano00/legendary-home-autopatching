@@ -19,7 +19,8 @@ maintenance, plus a combined weekly Telegram report.
 - Docker patch window: daily, starting at 04:00 Europe/Rome
 - OS maintenance: runs after Docker maintenance completes
 - Weekly combined report: Sunday 08:00 Europe/Rome
-- Health policy: `strict` (see `HEALTH_POLICY`)
+- Health policy: `running` — containers must stay up for 60 s (`HEALTH_POLICY`,
+  `STABLE_SECONDS`)
 - Backup retention: 30 days (`KEEP_BACKUPS_DAYS`)
 
 ## Compose autodiscovery
@@ -38,8 +39,12 @@ Rules:
    alphabetically, which is how Docker overwrites earlier files with later
    ones.
 4. Files that are alternative variants rather than overlays (for example
-   `docker-compose.prod.yml` beside `docker-compose.yml`) must be excluded with
-   `EXCLUDE_FILE_PATTERNS="docker-compose.prod.*"`, otherwise they are merged.
+   `docker-compose-old.yml` or `docker-compose.prod.yml` next to
+   `docker-compose.yml`) must be excluded with
+   `EXCLUDE_FILE_PATTERNS="docker-compose-old.* docker-compose.prod.*"`,
+   otherwise they are merged and `docker compose config` usually rejects the
+   result. A failed validation is reported in the alert together with the
+   Compose file list.
 5. `--dry-run` logs the exact file list of every discovered project, so the
    discovery result can be verified before anything is changed.
 
@@ -56,11 +61,11 @@ Rules:
    configured service image. Rollback uses a generated Compose override pinned
    to those original digests. If it cannot establish this rollback point, it
    skips that project's update.
-6. Health verification runs after every deployment. With `HEALTH_POLICY=strict`
-   every container must be running and report a `healthy` healthcheck;
-   containers without a healthcheck cause a rollback. With
-   `HEALTH_POLICY=running` containers must be running and any healthcheck that
-   exists must report `healthy`.
+6. Verification after every deployment: with `HEALTH_POLICY=running` (default)
+   every container must be `running` and must stay running for
+   `STABLE_SECONDS` (default 60). Healthchecks are ignored, so stacks without a
+   healthcheck are supported. With `HEALTH_POLICY=strict` every container must
+   additionally expose a healthcheck reporting `healthy`.
 7. Rollback cannot undo application-level data migrations or changes written
    to persistent volumes. Back up databases and important volumes separately.
 8. Every Compose file found in a project directory is merged as an overlay
@@ -307,8 +312,9 @@ cd debian-fleet-patching-<version> && sudo ./install.sh
 | `COMPOSE_FILE_PATTERNS` | `compose.yaml compose.yml docker-compose*.yaml docker-compose*.yml` | Globs of discovered Compose files |
 | `EXCLUDE_FILE_PATTERNS` | empty | Globs of files to ignore, for example alternate variants |
 | `EXCLUDE_DIRS` | `.git node_modules vendor data database ...` | Directory basenames never scanned |
-| `HEALTH_POLICY` | `strict` | `strict` requires a healthy healthcheck, `running` accepts containers without one |
-| `HEALTH_TIMEOUT` | `180` | Seconds to wait for a deployment to become healthy |
+| `HEALTH_POLICY` | `running` | `running` = containers must stay up for `STABLE_SECONDS`, healthchecks ignored; `strict` = a `healthy` healthcheck is required too |
+| `STABLE_SECONDS` | `60` | Seconds all containers must stay running before a patch is accepted (`0` disables) |
+| `HEALTH_TIMEOUT` | `180` | Maximum seconds to wait for verification |
 | `HEALTH_INTERVAL` | `5` | Seconds between health polls |
 | `SKOPEO_AUTHFILE` | `/root/.docker/config.json` | Registry credentials file for `skopeo` (ignored when it does not exist) |
 | `TELEGRAM_CONF` | `/etc/telegram-alert.conf` | Telegram credentials file used by all alerting scripts |

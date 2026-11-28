@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# Count characters (not bytes) when truncating Telegram messages.
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL=C.UTF-8
+
 CONFIG="${CONFIG:-/etc/default/docker-patch}"
 if [[ -r "$CONFIG" ]]; then
   # shellcheck disable=SC1090
@@ -11,7 +15,8 @@ fi
 : "${MAX_DEPTH:=3}"
 : "${HEALTH_TIMEOUT:=180}"
 : "${HEALTH_INTERVAL:=5}"
-: "${HEALTH_POLICY:=strict}"
+: "${HEALTH_POLICY:=running}"
+: "${STABLE_SECONDS:=60}"
 : "${SKOPEO_AUTHFILE:=/root/.docker/config.json}"
 : "${TELEGRAM_CONF:=/etc/telegram-alert.conf}"
 : "${EXCLUDE_DIRS:=.git node_modules vendor data database databases volume volumes backup backups cache caches logs lost+found}"
@@ -34,6 +39,8 @@ CUR_DIR=""
 CUR_FILES=()
 ORIG_FILES=()
 ORIG_BACKUPS=()
+# Reason recorded by wait_healthy() when verification fails.
+HEALTH_SUMMARY=""
 
 project_version() {
   if [[ -r "$VERSION_FILE" ]]; then
@@ -66,6 +73,10 @@ case "$HEALTH_POLICY" in
   strict|running) ;;
   *) echo "Invalid HEALTH_POLICY '${HEALTH_POLICY}' (expected: strict|running)" >&2; exit 2 ;;
 esac
+if [[ ! "$STABLE_SECONDS" =~ ^[0-9]+$ ]]; then
+  echo "Invalid STABLE_SECONDS '${STABLE_SECONDS}' (expected a number of seconds)" >&2
+  exit 2
+fi
 
 mkdir -p "$STATE_ROOT" "$BACKUP_ROOT" "$(dirname "$LOCK_FILE")"
 exec 9>"$LOCK_FILE"
@@ -93,7 +104,7 @@ ${text}"
   if ! curl -fsS --max-time 20 -X POST \
     "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
     --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-    --data-urlencode "text=${text}" >/dev/null; then
+    --data-urlencode "text=${text:0:3900}" >/dev/null; then
     log "WARNING: Telegram notification could not be delivered"
   fi
 }
@@ -102,6 +113,7 @@ notify_failure() {
   local project="$1" detail="$2"
   telegram "🚨 DOCKER COMPOSE PATCH FAILURE
 PROJECT: ${project}
+COMPOSE FILES: ${CUR_FILES[*]:-unknown}
 DETAIL: ${detail}
 ACTION: Check journalctl -u fleet-maintenance.service" || true
 }
@@ -117,41 +129,70 @@ compose() {
 }
 
 wait_healthy() {
-  local deadline=$((SECONDS + HEALTH_TIMEOUT))
-  local ids id state health count all_ok
+  local timeout=$HEALTH_TIMEOUT
+  if (( timeout < STABLE_SECONDS + HEALTH_INTERVAL )); then
+    timeout=$((STABLE_SECONDS + HEALTH_INTERVAL))
+  fi
+  local deadline=$((SECONDS + timeout))
+  local ids id line name state health count all_ok problems ok_since=""
+  HEALTH_SUMMARY=""
+
   while (( SECONDS < deadline )); do
     ids="$(compose ps -q 2>/dev/null || true)"
-    if [[ -z "$ids" ]]; then
-      sleep "$HEALTH_INTERVAL"
-      continue
-    fi
     all_ok=1
     count=0
-    while IFS= read -r id; do
-      [[ -n "$id" ]] || continue
-      count=$((count + 1))
-      state="$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null || echo missing)"
-      health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' "$id" 2>/dev/null || echo missing)"
-      if [[ "$state" != "running" ]]; then
+    problems=""
+
+    if [[ -z "$ids" ]]; then
+      all_ok=0
+      problems="docker compose ps reported no containers"
+    else
+      while IFS= read -r id; do
+        [[ -n "$id" ]] || continue
+        count=$((count + 1))
+        line="$(docker inspect -f '{{.Name}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$id" 2>/dev/null || true)"
+        if [[ -z "$line" ]]; then
+          all_ok=0
+          problems+="${id} unreadable; "
+          continue
+        fi
+        IFS='|' read -r name state health <<< "$line"
+        name="${name#/}"
+        if [[ "$state" != "running" ]]; then
+          all_ok=0
+          problems+="${name} state=${state}; "
+        elif [[ "$HEALTH_POLICY" == "strict" ]]; then
+          case "$health" in
+            healthy) ;;
+            none) all_ok=0; problems+="${name} has no healthcheck (strict); " ;;
+            *) all_ok=0; problems+="${name} health=${health}; " ;;
+          esac
+        fi
+      done <<< "$ids"
+      if (( count == 0 )); then
         all_ok=0
-      elif [[ "$health" == "healthy" ]]; then
-        :
-      elif [[ "$health" == "no-healthcheck" && "$HEALTH_POLICY" == "running" ]]; then
-        :
-      else
-        all_ok=0
+        problems="no containers reported"
       fi
-    done <<< "$ids"
-    if (( count > 0 && all_ok == 1 )); then
-      return 0
     fi
+
+    if (( all_ok )); then
+      if [[ -z "$ok_since" ]]; then
+        ok_since=$SECONDS
+        if (( STABLE_SECONDS > 0 )); then
+          log "containers are up; verifying stability for ${STABLE_SECONDS}s (policy=${HEALTH_POLICY})"
+        fi
+      elif (( SECONDS - ok_since >= STABLE_SECONDS )); then
+        return 0
+      fi
+    else
+      ok_since=""
+    fi
+
     sleep "$HEALTH_INTERVAL"
   done
-  if [[ "$HEALTH_POLICY" == "strict" ]]; then
-    log "Health timeout for ${CUR_DIR}; every container must be running and healthy"
-  else
-    log "Health timeout for ${CUR_DIR}; every container must be running (healthchecks, when present, must report healthy)"
-  fi
+
+  HEALTH_SUMMARY="${problems:-unknown reason}"
+  log "Verification timed out after ${timeout}s for ${CUR_DIR} (policy=${HEALTH_POLICY}): ${HEALTH_SUMMARY}"
   return 1
 }
 
@@ -409,9 +450,11 @@ process_project() {
 
   log "Inspecting project=${project} dir=${dir} files=${CUR_FILES[*]}"
 
-  if ! compose config -q; then
+  local config_error
+  if ! config_error="$(compose config -q 2>&1)"; then
     FAILED=$((FAILED + 1))
-    notify_failure "$project" "Compose configuration validation failed for: ${CUR_FILES[*]}; project was not changed"
+    log "FAILURE project=${project}: compose configuration invalid: $(printf '%s' "$config_error" | tr '\n' ' ' | cut -c1-300)"
+    notify_failure "$project" "Compose configuration validation failed; project was not changed. Error: $(printf '%s' "$config_error" | tr '\n' ' ' | cut -c1-300)"
     return 0
   fi
 
@@ -458,6 +501,7 @@ process_project() {
   fi
 
   log "Pulling updated images for ${project}"
+  HEALTH_SUMMARY=""
   if compose pull && compose up -d && wait_healthy; then
     UPDATED=$((UPDATED + 1))
     log "SUCCESS project=${project} updates=$(cat "$plan")"
@@ -465,25 +509,26 @@ process_project() {
 PROJECT: ${project}
 COMPOSE FILES: ${CUR_FILES[*]}
 IMAGE CHANGES: $(cat "$plan")
-HEALTH: containers running (policy=${HEALTH_POLICY})"
+VERIFICATION: running and stable for ${STABLE_SECONDS}s (policy=${HEALTH_POLICY})"
     rm -f "$override" "${ORIG_BACKUPS[@]}" "$plan"
     return 0
   fi
 
-  log "FAILURE project=${project}; restoring original Compose file(s) and digest-pinned images"
+  local first_reason="${HEALTH_SUMMARY:-image pull or compose up failed}"
+  log "FAILURE project=${project} (${first_reason}); restoring original Compose file(s) and digest-pinned images"
   restore_originals
   if compose -f "$override" up -d --pull never && wait_healthy; then
-    notify_failure "$project" "Updated deployment failed health checks. Original Compose file(s) and digest-pinned images were restored; rollback health verified."
+    notify_failure "$project" "Updated deployment failed verification: ${first_reason}. Original Compose file(s) and digest-pinned images were restored and the rollback verified."
     rm -f "$override" "${ORIG_BACKUPS[@]}" "$plan"
   else
-    notify_failure "$project" "Updated deployment failed. Rollback was attempted but health verification also failed. MANUAL INTERVENTION REQUIRED. Rollback override: ${override}"
+    notify_failure "$project" "Updated deployment failed verification: ${first_reason}. Rollback also failed (${HEALTH_SUMMARY:-unknown}). MANUAL INTERVENTION REQUIRED. Rollback override: ${override}"
     rm -f "${ORIG_BACKUPS[@]}" "$plan"
   fi
   FAILED=$((FAILED + 1))
   return 0
 }
 
-log "Docker patching started; root=${COMPOSE_ROOT}; max_depth=${MAX_DEPTH}; dry_run=${DRY_RUN}; health_policy=${HEALTH_POLICY}"
+log "Docker patching started; root=${COMPOSE_ROOT}; max_depth=${MAX_DEPTH}; dry_run=${DRY_RUN}; policy=${HEALTH_POLICY}; stable=${STABLE_SECONDS}s"
 
 projects="$(discover_projects "$COMPOSE_ROOT")" || { log "Discovery failed; aborting"; exit 1; }
 if [[ -z "$projects" ]]; then
