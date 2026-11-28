@@ -21,6 +21,11 @@ fi
 : "${SKOPEO_AUTHFILE:=/root/.docker/config.json}"
 : "${TELEGRAM_CONF:=/etc/telegram-alert.conf}"
 : "${EXCLUDE_DIRS:=.git node_modules vendor data database databases volume volumes backup backups cache caches logs lost+found}"
+# Directories (absolute, or relative to COMPOSE_ROOT) that are never scanned.
+# An explicitly empty value disables path exclusions.
+if [[ -z "${EXCLUDE_PATHS+x}" ]]; then
+  EXCLUDE_PATHS="${COMPOSE_ROOT%/}/bin"
+fi
 : "${COMPOSE_FILE_PATTERNS:=compose.yaml compose.yml docker-compose*.yaml docker-compose*.yml}"
 : "${EXCLUDE_FILE_PATTERNS:=}"
 : "${STATE_ROOT:=/var/lib/docker-compose-patch}"
@@ -212,7 +217,7 @@ wait_healthy() {
 discover_projects() {
   local root="$1"
   [[ -d "$root" ]] || { log "Compose root does not exist: $root"; return 1; }
-  python3 - "$root" "$MAX_DEPTH" "$EXCLUDE_DIRS" "$COMPOSE_FILE_PATTERNS" "$EXCLUDE_FILE_PATTERNS" <<'PY'
+  python3 - "$root" "$MAX_DEPTH" "$EXCLUDE_DIRS" "$COMPOSE_FILE_PATTERNS" "$EXCLUDE_FILE_PATTERNS" "$EXCLUDE_PATHS" <<'PY'
 import fnmatch, os, sys
 
 root = os.path.abspath(sys.argv[1])
@@ -220,6 +225,16 @@ max_depth = int(sys.argv[2])
 excluded_dirs = set(sys.argv[3].split())
 patterns = sys.argv[4].split()
 exclude_patterns = sys.argv[5].split()
+
+# Absolute paths are used as-is, relative ones resolve against the compose root.
+excluded_paths = []
+for raw in sys.argv[6].split():
+    candidate = raw if os.path.isabs(raw) else os.path.join(root, raw)
+    excluded_paths.append(os.path.abspath(candidate).rstrip(os.sep) or os.sep)
+
+def is_excluded_path(path):
+    path = os.path.abspath(path).rstrip(os.sep) or os.sep
+    return any(path == ex or path.startswith(ex + os.sep) for ex in excluded_paths)
 
 base_priority = {
     "compose.yaml": 0,
@@ -237,6 +252,9 @@ if not patterns:
 for current, dirs, files in os.walk(root):
     rel = os.path.relpath(current, root)
     depth = 0 if rel == "." else rel.count(os.sep) + 1
+    if is_excluded_path(current):
+        dirs[:] = []
+        continue
     dirs[:] = sorted(d for d in dirs if d not in excluded_dirs and depth < max_depth)
 
     selected = []
@@ -566,7 +584,7 @@ VERIFICATION: running and stable for ${STABLE_SECONDS}s (policy=${HEALTH_POLICY}
   return 0
 }
 
-log "Docker patching started; root=${COMPOSE_ROOT}; max_depth=${MAX_DEPTH}; dry_run=${DRY_RUN}; policy=${HEALTH_POLICY}; stable=${STABLE_SECONDS}s; only_running=${ONLY_RUNNING_PROJECTS}"
+log "Docker patching started; root=${COMPOSE_ROOT}; max_depth=${MAX_DEPTH}; dry_run=${DRY_RUN}; policy=${HEALTH_POLICY}; stable=${STABLE_SECONDS}s; only_running=${ONLY_RUNNING_PROJECTS}; exclude_paths=${EXCLUDE_PATHS:-none}"
 
 projects="$(discover_projects "$COMPOSE_ROOT")" || { log "Discovery failed; aborting"; exit 1; }
 if [[ -z "$projects" ]]; then

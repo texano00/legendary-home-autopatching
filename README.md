@@ -17,6 +17,8 @@ maintenance, plus a combined weekly Telegram report.
 - Excluded directory names: `.git`, `node_modules`, `vendor`, `data`, `database`,
   `databases`, `volume`, `volumes`, `backup`, `backups`, `cache`, `caches`,
   `logs`, `lost+found`
+- Excluded directory trees (`EXCLUDE_PATHS`): `<COMPOSE_ROOT>/bin` by default,
+  i.e. `/home/mandalorian/bin` with the default root
 - Docker patch window: daily, starting at 04:00 Europe/Rome
 - OS maintenance: runs after Docker maintenance completes
 - Weekly combined report: Sunday 08:00 Europe/Rome
@@ -53,6 +55,10 @@ Rules:
    stacks are logged as `IGNORE project=...` and counted separately (they are
    not failures). Use `--include-stopped` or `ONLY_RUNNING_PROJECTS=0` to patch
    stopped stacks as well.
+7. `EXCLUDE_PATHS` skips whole directory trees and everything below them.
+   Entries are absolute paths, or relative to `COMPOSE_ROOT`, and the default is
+   `${COMPOSE_ROOT}/bin` (`/home/mandalorian/bin`). Set it to an empty string to
+   scan everything, or list several paths separated by spaces.
 
 ## Important behavior and limitations
 
@@ -327,6 +333,7 @@ cd debian-fleet-patching-<version> && sudo ./install.sh
 | `COMPOSE_FILE_PATTERNS` | `compose.yaml compose.yml docker-compose*.yaml docker-compose*.yml` | Globs of discovered Compose files |
 | `EXCLUDE_FILE_PATTERNS` | empty | Globs of files to ignore, for example alternate variants |
 | `EXCLUDE_DIRS` | `.git node_modules vendor data database ...` | Directory basenames never scanned |
+| `EXCLUDE_PATHS` | `${COMPOSE_ROOT}/bin` | Whole directory trees never scanned (absolute or relative to the root, space separated, empty disables) |
 | `HEALTH_POLICY` | `running` | `running` = containers must stay up for `STABLE_SECONDS`, healthchecks ignored; `strict` = a `healthy` healthcheck is required too |
 | `STABLE_SECONDS` | `60` | Seconds all containers must stay running before a patch is accepted (`0` disables) |
 | `ONLY_RUNNING_PROJECTS` | `1` | `1` = only patch projects with running containers, `0` = all discovered projects |
