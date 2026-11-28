@@ -60,7 +60,10 @@ Rules:
 5. Before changing a project, the script requires a local RepoDigest for every
    configured service image. Rollback uses a generated Compose override pinned
    to those original digests. If it cannot establish this rollback point, it
-   skips that project's update.
+   skips that project's update and lists it in a single summary Telegram message
+   at the end of the run, together with the reason and the offending image.
+   Pulling the image once on the host (`docker pull <image>`) makes the project
+   eligible again.
 6. Verification after every deployment: with `HEALTH_POLICY=running` (default)
    every container must be `running` and must stay running for
    `STABLE_SECONDS` (default 60). Healthchecks are ignored, so stacks without a

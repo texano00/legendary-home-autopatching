@@ -41,6 +41,8 @@ ORIG_FILES=()
 ORIG_BACKUPS=()
 # Reason recorded by wait_healthy() when verification fails.
 HEALTH_SUMMARY=""
+# Projects that could not be evaluated, reported in one summary alert.
+SKIP_REASONS=()
 
 project_version() {
   if [[ -r "$VERSION_FILE" ]]; then
@@ -298,14 +300,20 @@ for name, image in rows:
     p = subprocess.run(["docker", "image", "inspect", image, "--format", "{{json .RepoDigests}}"],
                        text=True, capture_output=True)
     if p.returncode != 0:
-        raise SystemExit(f"Cannot inspect current image {image} for service {name}; refusing update")
+        raise SystemExit(
+            f"Cannot inspect current image {image} (service {name}); "
+            f"run 'docker pull {image}' on this host so a rollback digest exists"
+        )
     digests = json.loads(p.stdout or "[]")
     wanted = norm(repo_of(image))
     match = next((x for x in digests if norm(x.split("@", 1)[0]) == wanted), None)
     if not match:
         match = next(iter(digests), None)
     if not match:
-        raise SystemExit(f"No local RepoDigest for {image} (service {name}); refusing update")
+        raise SystemExit(
+            f"No local RepoDigest for {image} (service {name}); "
+            "pull the image on this host first"
+        )
     services[name] = {"image": match}
 
 with open(out, "w") as f:
@@ -458,9 +466,13 @@ process_project() {
     return 0
   fi
 
-  if ! make_rollback_override "$override"; then
-    log "SKIP: could not establish digest-pinned rollback point for ${project}"
+  local rollback_error
+  if ! rollback_error="$(make_rollback_override "$override" 2>&1)"; then
+    rollback_error="$(printf '%s' "$rollback_error" | tr '\n' ' ' | cut -c1-300)"
+    [[ -n "$rollback_error" ]] || rollback_error="could not establish a digest-pinned rollback point"
+    log "SKIP project=${project} (${dir}): ${rollback_error}"
     SKIPPED=$((SKIPPED + 1))
+    SKIP_REASONS+=("${project} (${dir}): ${rollback_error}")
     rm -f "$override"
     return 0
   fi
@@ -542,6 +554,13 @@ done <<< "$projects"
 
 if (( DRY_RUN == 0 )); then
   prune_backups
+fi
+
+if (( ${#SKIP_REASONS[@]} > 0 )); then
+  telegram "⚠️ DOCKER COMPOSE PATCH SKIPPED
+UPDATED: ${UPDATED}  FAILED: ${FAILED}  SKIPPED: ${SKIPPED}
+$(printf -- '- %s\n' "${SKIP_REASONS[@]}")
+ACTION: pull the missing images once on this host, or exclude the project/file"
 fi
 
 log "Docker patching finished; updated_projects=${UPDATED}; failed_projects=${FAILED}; skipped_projects=${SKIPPED}"
