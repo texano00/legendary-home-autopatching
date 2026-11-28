@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# upgrade - install or upgrade debian-fleet-patching from GitHub releases.
+#
+# The repository is private, so the release archive is fetched with the
+# authenticated gh CLI (or GH_TOKEN) instead of a public URL.
+set -Eeuo pipefail
+
+REPO="${REPO:-texano00/legendary-home-autopatching}"
+VERSION_FILE="${VERSION_FILE:-/usr/local/share/debian-fleet-patching/VERSION}"
+CONFIG_FILE="${CONFIG_FILE:-/etc/default/docker-patch}"
+TARGET_TAG=""
+DRY_RUN=0
+FORCE=0
+KEEP=0
+
+usage() {
+  cat <<'EOF'
+Usage: docker-patch-upgrade [--tag vX.Y.Z] [--repo OWNER/REPO] [--force]
+                            [--dry-run] [--keep] [--help]
+
+  --tag TAG     Install this release instead of the latest one
+  --repo REPO   GitHub repository (default: texano00/legendary-home-autopatching)
+  --force       Reinstall even when the installed version already matches
+  --dry-run     Print what would happen without downloading or installing
+  --keep        Keep the downloaded archive for inspection
+  --help        Show this help
+EOF
+}
+
+log() { echo "[$(date '+%F %T')] $*"; }
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+while (( $# > 0 )); do
+  case "$1" in
+    --tag)
+      TARGET_TAG="${2:-}"
+      [[ -n "$TARGET_TAG" ]] || die "--tag requires a value, for example --tag v1.2.0"
+      shift 2
+      ;;
+    --repo)
+      REPO="${2:-}"
+      [[ -n "$REPO" ]] || die "--repo requires a value, for example --repo owner/name"
+      shift 2
+      ;;
+    --force) FORCE=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --keep) KEEP=1; shift ;;
+    --help|-h) usage; exit 0 ;;
+    *) die "unknown argument: $1 (see --help)" ;;
+  esac
+done
+
+installed_version() {
+  if [[ -r "$VERSION_FILE" ]]; then
+    tr -d '[:space:]' < "$VERSION_FILE"
+  else
+    echo "none"
+  fi
+}
+
+require_gh() {
+  command -v gh >/dev/null 2>&1 ||
+    die "gh CLI not found; install it from https://cli.github.com or upgrade manually (see README)"
+  if [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] && ! gh auth status >/dev/null 2>&1; then
+    die "gh is not authenticated; run 'gh auth login' or export GH_TOKEN"
+  fi
+}
+
+extract_zip() {
+  local zip_file="$1" dest="$2"
+  mkdir -p "$dest"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$zip_file" -d "$dest"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+      "$zip_file" "$dest"
+  else
+    die "neither unzip nor python3 is available to extract ${zip_file}"
+  fi
+}
+
+require_gh
+
+current="$(installed_version)"
+
+if [[ -n "$TARGET_TAG" ]]; then
+  tag="$TARGET_TAG"
+else
+  tag="$(gh release view --repo "$REPO" --json tagName --jq .tagName 2>/dev/null)" ||
+    die "cannot read the latest release of ${REPO}; check 'gh auth status' and the repository name"
+fi
+
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "unexpected release tag: ${tag:-<empty>}"
+target="${tag#v}"
+
+log "repo=${REPO} installed=${current} target=${target}"
+
+if [[ "$current" == "$target" && $FORCE -eq 0 ]]; then
+  log "already at ${target}; nothing to do (use --force to reinstall)"
+  exit 0
+fi
+
+if (( DRY_RUN )); then
+  log "DRY-RUN: would download ${tag}, verify VERSION=${target} and run the bundled install.sh"
+  exit 0
+fi
+
+[[ $EUID -eq 0 ]] || die "run as root: sudo ${0##*/}"
+
+tmp="$(mktemp -d)"
+cleanup() {
+  if (( KEEP )); then
+    log "kept download in ${tmp}"
+  else
+    rm -rf "$tmp"
+  fi
+}
+trap cleanup EXIT
+
+log "downloading release ${tag}"
+gh release download "$tag" --repo "$REPO" --pattern '*.zip' --dir "$tmp" ||
+  die "download of ${tag} failed"
+
+zip_file="$(find "$tmp" -maxdepth 1 -name '*.zip' -print -quit)"
+[[ -n "$zip_file" ]] || die "no .zip asset found in release ${tag}"
+
+extract_zip "$zip_file" "$tmp/extract"
+pkg="$(find "$tmp/extract" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+if [[ -z "$pkg" || ! -f "$pkg/install.sh" || ! -d "$pkg/scripts" ]]; then
+  die "unexpected archive layout in ${zip_file}"
+fi
+
+archive_version="$(tr -d '[:space:]' < "$pkg/VERSION" 2>/dev/null || true)"
+[[ "$archive_version" == "$target" ]] ||
+  die "archive VERSION (${archive_version:-missing}) does not match tag ${tag}"
+
+log "installing ${target} from ${pkg}"
+(
+  cd "$pkg"
+  SKIP_APT=1 bash ./install.sh
+)
+
+if [[ -r "$CONFIG_FILE" && -f "$pkg/docker-patch.conf" ]]; then
+  log "configuration diff: ${CONFIG_FILE} (installed, untouched) vs new defaults"
+  if diff -u "$CONFIG_FILE" "$pkg/docker-patch.conf"; then
+    log "no configuration differences"
+  fi
+fi
+
+log "upgraded ${current} -> ${target}"
+log "verify with: /usr/local/sbin/docker-compose-patch --version"

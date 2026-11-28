@@ -93,26 +93,80 @@ Rules:
 - A local RepoDigest for every deployed image (the image must have been pulled
   at least once on this host)
 
+## Download the bundle with `gh`
+
+The repository is private, so the release archives are only reachable with an
+authenticated client. On the server, log in once:
+
+```bash
+sudo apt install -y gh          # or the official GitHub CLI repository
+gh auth login                   # HTTPS + browser device code, or paste a token
+```
+
+Then download and extract the latest release:
+
+```bash
+release_dir=/tmp/debian-fleet-patching
+mkdir -p "$release_dir"
+gh release download \
+  --repo texano00/legendary-home-autopatching \
+  --pattern '*.zip' \
+  --dir "$release_dir"
+unzip -q "$release_dir"/debian-fleet-patching-*.zip -d "$release_dir"
+cd "$release_dir"/debian-fleet-patching-*/
+```
+
+Useful variants:
+
+```bash
+# specific version instead of the latest one
+gh release download --repo texano00/legendary-home-autopatching \
+  --tag v1.1.0 --pattern '*.zip' --dir /tmp/debian-fleet-patching
+
+# list available versions
+gh release list --repo texano00/legendary-home-autopatching
+
+# non-interactive hosts: use a token instead of gh auth login
+export GH_TOKEN=ghp_xxx
+```
+
+`GH_TOKEN` may be a classic PAT with `repo` scope or a fine-grained token with
+`Contents: read` on this repository. The same token also works for the upgrade
+command below.
+
+Without `gh`, download the archive from the
+[releases page](https://github.com/texano00/legendary-home-autopatching/releases)
+in a browser, copy it to the server and extract it.
+
 ## Install
 
-Download `debian-fleet-patching-<version>.zip` (or `.tar.gz`) from the
-[releases page](https://github.com/texano00/legendary-home-autopatching/releases),
-copy it to the server, extract it, then:
+From the extracted bundle:
+
+```bash
+sudo ./install.sh
+```
+
+`install.sh` installs `skopeo jq curl python3 python3-yaml`, the scripts under
+`/usr/local/sbin`, the units, the `VERSION` file and — only when it does not
+exist yet — `/etc/default/docker-patch`. Set `SKIP_APT=1` to skip the `apt-get`
+step (the upgrade command does this).
+
+Equivalent manual installation:
 
 ```bash
 sudo apt update
 sudo apt install -y skopeo jq curl python3 python3-yaml
+sudo install -d -m 0755 /usr/local/share/debian-fleet-patching
 sudo install -m 0750 scripts/docker-compose-patch /usr/local/sbin/docker-compose-patch
 sudo install -m 0750 scripts/nightly-maintenance /usr/local/sbin/nightly-maintenance
 sudo install -m 0750 scripts/weekly-patch-report /usr/local/sbin/weekly-patch-report
 sudo install -m 0750 scripts/telegram-alert /usr/local/sbin/telegram-alert
+sudo install -m 0750 scripts/upgrade /usr/local/sbin/docker-patch-upgrade
+sudo install -m 0644 VERSION /usr/local/share/debian-fleet-patching/VERSION
 sudo install -m 0644 systemd/* /etc/systemd/system/
 sudo install -m 0644 docker-patch.conf /etc/default/docker-patch
 sudo systemctl daemon-reload
 ```
-
-Or run `sudo ./install.sh`, which performs the same steps and keeps an existing
-`/etc/default/docker-patch` untouched.
 
 Edit `/etc/default/docker-patch` and `/etc/telegram-alert.conf`.
 Then perform a dry run:
@@ -147,6 +201,51 @@ sudo systemctl enable --now weekly-patch-report.timer
 `apt-daily.timer` may remain enabled for repository metadata refreshes. The
 separate `apt-daily-upgrade.timer` is disabled to avoid an independent
 unattended upgrade competing with the orchestrated OS patching.
+
+## Upgrade
+
+A dedicated command is installed as `/usr/local/sbin/docker-patch-upgrade`:
+
+```bash
+sudo docker-patch-upgrade                 # upgrade to the latest release
+sudo docker-patch-upgrade --dry-run       # only print installed vs target version
+sudo docker-patch-upgrade --tag v1.2.0    # install a specific release
+sudo docker-patch-upgrade --force         # reinstall the current version
+sudo docker-patch-upgrade --keep          # keep the downloaded archive
+```
+
+What it does:
+
+1. resolves the target release with `gh` (`GH_TOKEN` works too) — no public URL
+   is needed for the private repository;
+2. downloads `debian-fleet-patching-<version>.zip` and verifies that the
+   archive `VERSION` matches the release tag;
+3. runs the bundled `install.sh` with `SKIP_APT=1`, so only the package files
+   and units are replaced;
+4. prints a diff between your `/etc/default/docker-patch` and the new
+   `docker-patch.conf`, so newly added options are visible.
+
+`/etc/default/docker-patch` and `/etc/telegram-alert.conf` are never
+overwritten — copy any new keys from the diff by hand. If the installed version
+already matches the target, the command exits without changing anything.
+
+After an upgrade:
+
+```bash
+/usr/local/sbin/docker-compose-patch --version
+sudo /usr/local/sbin/docker-compose-patch --dry-run
+```
+
+Timers do not need to be restarted; unit changes are picked up by the
+`systemctl daemon-reload` performed during installation.
+
+Manual equivalent, when `gh` is not installed on the server:
+
+```bash
+# download debian-fleet-patching-<version>.zip from the releases page first
+unzip -q debian-fleet-patching-<version>.zip
+cd debian-fleet-patching-<version> && sudo ./install.sh
+```
 
 ## Configuration reference (`/etc/default/docker-patch`)
 
@@ -217,7 +316,8 @@ Releases are produced by the `release` GitHub Actions workflow in two ways:
 
 Every release contains `debian-fleet-patching-<version>.zip` and `.tar.gz` plus
 auto-generated release notes. The workflow refuses to publish when the tag and
-`VERSION` disagree.
+`VERSION` disagree. `docker-patch-upgrade` on the server installs exactly these
+archives.
 
 `ci` runs on every push to `main` and every pull request: `bash -n`, ShellCheck,
 compilation of the embedded Python blocks, `VERSION` format validation and

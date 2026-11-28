@@ -7,8 +7,12 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-apt-get update
-apt-get install -y skopeo jq curl python3 python3-yaml
+if [[ "${SKIP_APT:-0}" == "1" ]]; then
+  echo "SKIP_APT=1: not touching apt, assuming dependencies are installed."
+else
+  apt-get update
+  apt-get install -y skopeo jq curl python3 python3-yaml
+fi
 
 install -d -m 0750 /usr/local/sbin
 install -d -m 0750 /var/lib/docker-compose-patch
@@ -17,6 +21,7 @@ install -m 0750 scripts/docker-compose-patch /usr/local/sbin/docker-compose-patc
 install -m 0750 scripts/nightly-maintenance /usr/local/sbin/nightly-maintenance
 install -m 0750 scripts/weekly-patch-report /usr/local/sbin/weekly-patch-report
 install -m 0750 scripts/telegram-alert /usr/local/sbin/telegram-alert
+install -m 0750 scripts/upgrade /usr/local/sbin/docker-patch-upgrade
 install -m 0644 VERSION /usr/local/share/debian-fleet-patching/VERSION
 install -m 0644 systemd/* /etc/systemd/system/
 if [[ ! -e /etc/default/docker-patch ]]; then
@@ -31,9 +36,10 @@ if [[ ! -r /etc/telegram-alert.conf ]]; then
   echo "WARNING: /etc/telegram-alert.conf not found. Configure Telegram before enabling timers."
 fi
 
-systemctl daemon-reload
+systemctl daemon-reload || echo "WARNING: systemctl daemon-reload failed; reload units manually."
 echo
 echo "Installed debian-fleet-patching $(tr -d '[:space:]' < VERSION 2>/dev/null || echo unknown)."
 echo "Review /etc/default/docker-patch and /etc/telegram-alert.conf."
 echo "Run dry-run: sudo /usr/local/sbin/docker-compose-patch --dry-run"
+echo "Upgrade later with: sudo /usr/local/sbin/docker-patch-upgrade"
 echo "Do not enable the timer until dry-run output has been reviewed."
