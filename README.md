@@ -117,7 +117,6 @@ Rules:
   creates that file with mode `0600` from `telegram-alert.conf.example` when it
   does not exist yet. Only the token and the chat id need to be filled in —
   `TELEGRAM_SERVER_NAME` is prefilled with the host name and can stay as is
-- Outbound HTTPS access to Telegram and container registries
 - A local RepoDigest for every deployed image (the image must have been pulled
   at least once on this host)
 
@@ -130,6 +129,18 @@ authenticated client. On the server, log in once:
 sudo apt install -y gh          # or the official GitHub CLI repository
 gh auth login                   # HTTPS + browser device code, or paste a token
 ```
+
+Confirm the session before downloading:
+
+```bash
+gh auth status                  # must print: Logged in to github.com account texano00
+gh repo view texano00/legendary-home-autopatching --json name   # must succeed
+```
+
+> **`release not found` means “not authenticated”.** The repository is private,
+> so an unauthenticated `gh` receives a `404` and reports it as a missing
+> release. Re-run `gh auth login` on that host (or export `GH_TOKEN`, see below)
+> instead of looking for a different tag.
 
 Then download and extract the latest release:
 
@@ -154,8 +165,9 @@ gh release download --repo texano00/legendary-home-autopatching \
 # list available versions
 gh release list --repo texano00/legendary-home-autopatching
 
-# non-interactive hosts: use a token instead of gh auth login
-export GH_TOKEN=ghp_xxx
+# non-interactive hosts: reuse the token of an already authenticated host
+gh auth token                 # run this on the logged-in host and copy the value
+export GH_TOKEN=ghp_xxx       # then run the download commands on the new host
 ```
 
 `GH_TOKEN` may be a classic PAT with `repo` scope or a fine-grained token with
