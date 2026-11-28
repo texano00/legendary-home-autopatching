@@ -13,6 +13,7 @@ fi
 : "${HEALTH_INTERVAL:=5}"
 : "${HEALTH_POLICY:=strict}"
 : "${SKOPEO_AUTHFILE:=/root/.docker/config.json}"
+: "${TELEGRAM_CONF:=/etc/telegram-alert.conf}"
 : "${EXCLUDE_DIRS:=.git node_modules vendor data database databases volume volumes backup backups cache caches logs lost+found}"
 : "${COMPOSE_FILE_PATTERNS:=compose.yaml compose.yml docker-compose*.yaml docker-compose*.yml}"
 : "${EXCLUDE_FILE_PATTERNS:=}"
@@ -74,11 +75,15 @@ log() { echo "[$(date '+%F %T%z')] $*"; }
 
 telegram() {
   local text="$1"
-  if [[ -r /etc/telegram-alert.conf ]]; then
-    # shellcheck disable=SC1091
-    source /etc/telegram-alert.conf
+  if [[ -r "$TELEGRAM_CONF" ]]; then
+    # shellcheck disable=SC1090
+    source "$TELEGRAM_CONF"
   else
-    log "Telegram config missing; cannot send alert"
+    log "Telegram config missing (${TELEGRAM_CONF}); cannot send alert"
+    return 0
+  fi
+  if [[ -z "${TELEGRAM_BOT_TOKEN:-}" || -z "${TELEGRAM_CHAT_ID:-}" ]]; then
+    log "Telegram credentials empty in ${TELEGRAM_CONF}; skipping alert"
     return 0
   fi
   local server="${TELEGRAM_SERVER_NAME:-$(hostname)}"

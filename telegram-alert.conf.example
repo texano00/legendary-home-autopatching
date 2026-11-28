@@ -1,0 +1,13 @@
+# Telegram alerting credentials for debian-fleet-patching.
+#
+# install.sh copies this template to /etc/telegram-alert.conf with mode 0600
+# the first time only. The real file is never overwritten by install.sh or by
+# docker-patch-upgrade, because it holds a secret and may already be shared
+# with an existing /usr/local/sbin/daily-maintenance setup.
+#
+# Fill in the three values, then test the path with:
+#   sudo /usr/local/sbin/weekly-patch-report --test
+
+TELEGRAM_BOT_TOKEN=""
+TELEGRAM_CHAT_ID=""
+TELEGRAM_SERVER_NAME=""

@@ -28,18 +28,44 @@ if [[ ! -e /etc/default/docker-patch ]]; then
   install -m 0644 docker-patch.conf /etc/default/docker-patch
 fi
 
+# The Telegram credentials file may pre-exist (shared with daily-maintenance),
+# so it is only created when missing and never overwritten afterwards.
+TELEGRAM_CONF="/etc/telegram-alert.conf"
+if [[ -r /etc/default/docker-patch ]]; then
+  configured_conf="$(set +u; . /etc/default/docker-patch >/dev/null 2>&1; printf '%s' "${TELEGRAM_CONF:-}")"
+  [[ -n "$configured_conf" ]] && TELEGRAM_CONF="$configured_conf"
+fi
+if [[ ! -e "$TELEGRAM_CONF" ]]; then
+  install -d -m 0755 "$(dirname "$TELEGRAM_CONF")"
+  install -m 0600 telegram-alert.conf.example "$TELEGRAM_CONF"
+  echo "Created ${TELEGRAM_CONF} from telegram-alert.conf.example (mode 0600)."
+fi
+
+telegram_ready=0
+if [[ -r "$TELEGRAM_CONF" ]]; then
+  telegram_ready="$(
+    set +u
+    # shellcheck disable=SC1090
+    . "$TELEGRAM_CONF" >/dev/null 2>&1 || { echo 0; exit 0; }
+    if [[ -n "${TELEGRAM_BOT_TOKEN:-}" && -n "${TELEGRAM_CHAT_ID:-}" ]]; then echo 1; else echo 0; fi
+  )"
+fi
+
 if [[ ! -x /usr/local/sbin/daily-maintenance ]]; then
   echo "WARNING: existing OS updater /usr/local/sbin/daily-maintenance not found."
   echo "Create/verify it before enabling fleet-maintenance.timer."
 fi
-if [[ ! -r /etc/telegram-alert.conf ]]; then
-  echo "WARNING: /etc/telegram-alert.conf not found. Configure Telegram before enabling timers."
+if (( telegram_ready )); then
+  echo "Telegram credentials found in ${TELEGRAM_CONF}."
+else
+  echo "ACTION REQUIRED: fill TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID and TELEGRAM_SERVER_NAME in ${TELEGRAM_CONF}."
+  echo "Test it with: sudo /usr/local/sbin/weekly-patch-report --test"
 fi
 
 systemctl daemon-reload || echo "WARNING: systemctl daemon-reload failed; reload units manually."
 echo
 echo "Installed debian-fleet-patching $(tr -d '[:space:]' < VERSION 2>/dev/null || echo unknown)."
-echo "Review /etc/default/docker-patch and /etc/telegram-alert.conf."
+echo "Review /etc/default/docker-patch and ${TELEGRAM_CONF}."
 echo "Run dry-run: sudo /usr/local/sbin/docker-compose-patch --dry-run"
 echo "Upgrade later with: sudo /usr/local/sbin/docker-patch-upgrade"
 echo "Do not enable the timer until dry-run output has been reviewed."

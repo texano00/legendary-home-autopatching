@@ -87,8 +87,10 @@ Rules:
   `docker compose config --format json`)
 - `skopeo`, `curl`, `python3` and `python3-yaml`
 - Existing `/usr/local/sbin/daily-maintenance` OS update script
-- Existing `/etc/telegram-alert.conf` with:
-  `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_SERVER_NAME`
+- A Telegram bot token and chat id. They live in `/etc/telegram-alert.conf`
+  (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_SERVER_NAME`); `install.sh`
+  creates that file with mode `0600` from `telegram-alert.conf.example` when it
+  does not exist yet
 - Outbound HTTPS access to Telegram and container registries
 - A local RepoDigest for every deployed image (the image must have been pulled
   at least once on this host)
@@ -175,6 +177,35 @@ Then perform a dry run:
 sudo /usr/local/sbin/docker-compose-patch --dry-run
 ```
 
+### Where the configuration lives, and why
+
+The package writes two different files on purpose:
+
+| File | Mode | Content | Owner |
+| --- | --- | --- | --- |
+| `/etc/default/docker-patch` | `0644` | non-secret behaviour: discovery root, health policy, retention | this package |
+| `/etc/telegram-alert.conf` | `0600` | secret bot token + chat id | shared with your existing `daily-maintenance` |
+
+`/etc/default/docker-patch` follows the Debian convention for service defaults
+and is world-readable, so credentials must not go there.
+`/etc/telegram-alert.conf` sits directly in `/etc` because it predates this
+package: your fleet already uses it for Telegram alerting, and the patching
+scripts only *read* it so both toolchains stay in sync. For the same reason it
+is **not** part of the release archive as a live file — only the empty template
+`telegram-alert.conf.example` ships, because a release must never contain your
+token.
+
+Behaviour:
+
+- `install.sh` (and therefore `docker-patch-upgrade`) creates
+  `/etc/telegram-alert.conf` from the template with mode `0600` **only when the
+  file is missing**, then reports whether the three values are filled in.
+- An existing file is never replaced, so upgrades cannot wipe your token.
+- The path is configurable with `TELEGRAM_CONF` in `/etc/default/docker-patch`
+  (or in the environment) if you keep credentials somewhere else.
+- If the file is missing or the values are empty, the patch script logs and
+  skips Telegram instead of failing the maintenance run.
+
 Inspect the output carefully. Then test Telegram:
 
 ```bash
@@ -260,6 +291,7 @@ cd debian-fleet-patching-<version> && sudo ./install.sh
 | `HEALTH_TIMEOUT` | `180` | Seconds to wait for a deployment to become healthy |
 | `HEALTH_INTERVAL` | `5` | Seconds between health polls |
 | `SKOPEO_AUTHFILE` | `/root/.docker/config.json` | Registry credentials file for `skopeo` (ignored when it does not exist) |
+| `TELEGRAM_CONF` | `/etc/telegram-alert.conf` | Telegram credentials file used by all alerting scripts |
 | `KEEP_BACKUPS_DAYS` | `30` | Backup retention in days, `0` disables pruning |
 
 `STATE_ROOT` and `LOCK_FILE` are only overridden for testing; the defaults are

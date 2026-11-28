@@ -73,7 +73,7 @@ jobs:
       - name: Validate
         run: |
           set -euo pipefail
-          for f in scripts/* install.sh docker-patch.conf; do
+          for f in scripts/* install.sh docker-patch.conf telegram-alert.conf.example; do
             bash -n "$f"
           done
           echo "Packaging debian-fleet-patching $(cat VERSION)"
@@ -85,10 +85,13 @@ jobs:
           set -euo pipefail
           staging="debian-fleet-patching-${VERSION}"
           mkdir -p "dist/${staging}"
-          cp -a README.md VERSION install.sh docker-patch.conf scripts systemd "dist/${staging}/"
+          cp -a README.md VERSION install.sh docker-patch.conf \
+                telegram-alert.conf.example scripts systemd "dist/${staging}/"
           chmod 0755 "dist/${staging}/install.sh" "dist/${staging}"/scripts/*
           chmod 0644 "dist/${staging}/README.md" "dist/${staging}/VERSION" \
-                     "dist/${staging}/docker-patch.conf" "dist/${staging}"/systemd/*
+                     "dist/${staging}/docker-patch.conf" \
+                     "dist/${staging}/telegram-alert.conf.example" \
+                     "dist/${staging}"/systemd/*
           (
             cd dist
             zip -qr "${staging}.zip" "${staging}"

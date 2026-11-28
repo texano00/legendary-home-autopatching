@@ -18,7 +18,7 @@ jobs:
       - name: Bash syntax
         run: |
           set -euo pipefail
-          for f in scripts/* install.sh docker-patch.conf; do
+          for f in scripts/* install.sh docker-patch.conf telegram-alert.conf.example; do
             bash -n "$f"
             echo "bash -n ok: $f"
           done
