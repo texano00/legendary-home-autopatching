@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -u
+
+echo "===== $(date -Is) Docker Compose maintenance starting ====="
+docker_rc=0
+/usr/local/sbin/docker-compose-patch || docker_rc=$?
+
+echo "===== $(date -Is) Debian OS maintenance starting ====="
+os_rc=0
+if [[ -x /usr/local/sbin/daily-maintenance ]]; then
+  /usr/local/sbin/daily-maintenance || os_rc=$?
+else
+  echo "ERROR: /usr/local/sbin/daily-maintenance not found"
+  os_rc=127
+fi
+
+echo "===== $(date -Is) Maintenance finished; docker_rc=${docker_rc}; os_rc=${os_rc} ====="
+
+# Docker project failures already trigger immediate per-project Telegram alerts.
+# Return failure if either stage failed so systemd OnFailure can also alert.
+if (( docker_rc != 0 || os_rc != 0 )); then
+  exit 1
+fi
+exit 0

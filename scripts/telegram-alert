@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# telegram-alert - send a Telegram notification for a failed systemd unit.
+# Invoked by telegram-alert@.service via OnFailure=telegram-alert@%n.service.
+set -Eeuo pipefail
+
+# Count characters (not bytes) when truncating to Telegram's 4096-char limit.
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL=C.UTF-8
+
+UNIT="${1:-unknown-unit}"
+CONF="/etc/telegram-alert.conf"
+
+if [[ ! -r "$CONF" ]]; then
+  echo "telegram-alert: ${CONF} is missing; cannot alert for ${UNIT}" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+source "$CONF"
+
+if [[ -z "${TELEGRAM_BOT_TOKEN:-}" || -z "${TELEGRAM_CHAT_ID:-}" ]]; then
+  echo "telegram-alert: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set in ${CONF}" >&2
+  exit 1
+fi
+
+STATUS="$(systemctl show -p Result --value "$UNIT" 2>/dev/null || true)"
+EXIT_CODE="$(systemctl show -p ExecMainStatus --value "$UNIT" 2>/dev/null || true)"
+LOG_TAIL="$(journalctl -u "$UNIT" -n 15 --no-pager -o cat 2>/dev/null | tail -15 || true)"
+
+MESSAGE="🚨 SYSTEMD UNIT FAILURE
+SERVER: ${TELEGRAM_SERVER_NAME:-$(hostname)}
+HOSTNAME: $(hostname)
+UNIT: ${UNIT}
+RESULT: ${STATUS:-unknown}
+EXIT STATUS: ${EXIT_CODE:-unknown}
+TIME: $(date '+%Y-%m-%d %H:%M:%S %Z')
+
+--- LAST LOG LINES ---
+${LOG_TAIL:-no journal entries found}"
+
+curl -fsS --max-time 20 -X POST \
+  "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+  --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+  --data-urlencode "text=${MESSAGE:0:3900}" >/dev/null
+
+echo "telegram-alert: failure notification for ${UNIT} sent"

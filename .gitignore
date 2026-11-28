@@ -1,0 +1,13 @@
+# Build artifacts produced by the release workflow
+dist/
+*.zip
+*.tar.gz
+
+# Editor and OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local dry-run leftovers
+*.log

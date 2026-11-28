@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Count characters (not bytes) when truncating to Telegram's 4096-char limit.
+export LANG="${LANG:-C.UTF-8}"
+export LC_ALL=C.UTF-8
+
+if [[ ! -r /etc/telegram-alert.conf ]]; then
+  echo "weekly-patch-report: /etc/telegram-alert.conf is missing; cannot report" >&2
+  exit 1
+fi
+# shellcheck disable=SC1091
+source /etc/telegram-alert.conf
+
+if [[ -z "${TELEGRAM_BOT_TOKEN:-}" || -z "${TELEGRAM_CHAT_ID:-}" ]]; then
+  echo "weekly-patch-report: TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set" >&2
+  exit 1
+fi
+
+SERVER="${TELEGRAM_SERVER_NAME:-$(hostname)}"
+HOST="$(hostname)"
+SINCE="7 days ago"
+TEST=0
+[[ "${1:-}" == "--test" ]] && TEST=1
+
+DOCKER_LOG="$(journalctl -u fleet-maintenance.service --since "$SINCE" --no-pager -o cat 2>/dev/null | tail -35 || true)"
+APT_HISTORY="$(zgrep -h -E '^(Start-Date|Commandline|Install:|Upgrade:|Remove:|End-Date)' /var/log/apt/history.log* 2>/dev/null | tail -35 || true)"
+REBOOTS="$(last -x reboot -F 2>/dev/null | head -5 || true)"
+FAILURES="$(journalctl -u fleet-maintenance.service --since "$SINCE" -p err --no-pager -o cat 2>/dev/null | tail -15 || true)"
+
+MESSAGE="📊 WEEKLY PATCHING REPORT
+SERVER: ${SERVER}
+HOSTNAME: ${HOST}
+PERIOD: Last 7 days
+GENERATED: $(date '+%Y-%m-%d %H:%M:%S %Z')
+
+--- DOCKER + OS MAINTENANCE ---
+${DOCKER_LOG:-No maintenance journal entries found}
+
+--- ERRORS ---
+${FAILURES:-No systemd error-priority entries found}
+
+--- APT PACKAGE HISTORY ---
+${APT_HISTORY:-No APT history found}
+
+--- RECENT REBOOTS ---
+${REBOOTS:-No reboot history found}"
+
+if (( TEST )); then
+  MESSAGE="🧪 TELEGRAM REPORT TEST
+SERVER: ${SERVER}
+HOSTNAME: ${HOST}
+The weekly patch report notification path is working."
+fi
+
+# Telegram sendMessage has a 4096-character message limit.
+curl -fsS --max-time 20 -X POST \
+  "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+  --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+  --data-urlencode "text=${MESSAGE:0:3900}" >/dev/null

@@ -1,0 +1,82 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bash syntax
+        run: |
+          set -euo pipefail
+          for f in scripts/* install.sh docker-patch.conf; do
+            bash -n "$f"
+            echo "bash -n ok: $f"
+          done
+
+      - name: ShellCheck
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          shellcheck --version
+          shellcheck -x -S warning scripts/* install.sh
+
+      - name: Embedded Python syntax
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import pathlib
+          import py_compile
+          import re
+          import sys
+          import tempfile
+
+          failures = 0
+          pattern = re.compile(r"<<'PY'\n(.*?)\nPY\n", re.S)
+          for path in sorted(pathlib.Path("scripts").iterdir()):
+              if not path.is_file():
+                  continue
+              for index, block in enumerate(pattern.findall(path.read_text()), start=1):
+                  with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as tmp:
+                      tmp.write(block)
+                      name = tmp.name
+                  try:
+                      py_compile.compile(name, doraise=True)
+                      print(f"ok: {path} block {index}")
+                  except py_compile.PyCompileError as exc:
+                      print(f"FAIL: {path} block {index}")
+                      print(exc)
+                      failures += 1
+          sys.exit(1 if failures else 0)
+          EOF
+
+      - name: VERSION is semantic
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid VERSION content: ${version}"
+            exit 1
+          fi
+          echo "VERSION=${version}"
+
+      - name: systemd units
+        run: |
+          set -euo pipefail
+          sudo install -m 0755 scripts/docker-compose-patch scripts/nightly-maintenance \
+            scripts/weekly-patch-report scripts/telegram-alert /usr/local/sbin/
+          systemd-analyze verify --man=no systemd/*.service systemd/*.timer 2>&1 | tee verify.log
+          if grep -Eq 'Invalid|Failed to (parse|load)' verify.log; then
+            echo "systemd unit validation failed"
+            exit 1
+          fi

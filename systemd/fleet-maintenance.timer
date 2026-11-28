@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly fleet maintenance at 04:00 Europe/Rome
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 Europe/Rome
+Persistent=true
+RandomizedDelaySec=0
+Unit=fleet-maintenance.service
+
+[Install]
+WantedBy=timers.target

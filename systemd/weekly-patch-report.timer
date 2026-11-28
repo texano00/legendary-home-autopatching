@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly patch report Sunday 08:00 Europe/Rome
+
+[Timer]
+OnCalendar=Sun *-*-* 08:00:00 Europe/Rome
+Persistent=true
+Unit=weekly-patch-report.service
+
+[Install]
+WantedBy=timers.target

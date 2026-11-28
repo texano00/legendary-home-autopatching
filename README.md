@@ -83,7 +83,8 @@ Rules:
 ## Prerequisites
 
 - Debian 13 (Trixie)
-- Docker Engine and `docker compose` plugin
+- Docker Engine and `docker compose` plugin v2.24 or newer (uses
+  `docker compose config --format json`)
 - `skopeo`, `curl`, `python3` and `python3-yaml`
 - Existing `/usr/local/sbin/daily-maintenance` OS update script
 - Existing `/etc/telegram-alert.conf` with:
@@ -94,7 +95,9 @@ Rules:
 
 ## Install
 
-Copy the ZIP to the server, extract it, then:
+Download `debian-fleet-patching-<version>.zip` (or `.tar.gz`) from the
+[releases page](https://github.com/texano00/legendary-home-autopatching/releases),
+copy it to the server, extract it, then:
 
 ```bash
 sudo apt update
@@ -122,6 +125,14 @@ Inspect the output carefully. Then test Telegram:
 
 ```bash
 sudo /usr/local/sbin/weekly-patch-report --test
+```
+
+To rehearse discovery against a copy of the tree without touching system state,
+run the script from the extracted package with overrides:
+
+```bash
+COMPOSE_ROOT=/path/to/copy CONFIG=/dev/null STATE_ROOT=/tmp/dcp-state \
+  LOCK_FILE=/tmp/dcp.lock ./scripts/docker-compose-patch --dry-run
 ```
 
 Enable scheduling:
@@ -158,6 +169,7 @@ unattended upgrade competing with the orchestrated OS patching.
 ## Verify
 
 ```bash
+/usr/local/sbin/docker-compose-patch --version
 systemctl list-timers --all
 systemctl status fleet-maintenance.timer weekly-patch-report.timer
 journalctl -u fleet-maintenance.service -n 100 --no-pager
@@ -180,4 +192,37 @@ sudo systemctl start fleet-maintenance.service
 Keep `/var/lib/docker-compose-patch` and `/var/log/apt` when backing up
 maintenance history. Backups older than `KEEP_BACKUPS_DAYS` (default 30) are
 pruned automatically after each non-dry-run execution.
-# legendary-home-autopatching
+
+## Versioning and releases
+
+`VERSION` in the repository root is the single source of truth and follows
+semantic versioning. The installed version reports itself with:
+
+```bash
+/usr/local/sbin/docker-compose-patch --version
+```
+
+Releases are produced by the `release` GitHub Actions workflow in two ways:
+
+1. Push a tag that matches `VERSION`:
+
+   ```bash
+   git tag -a v1.1.0 -m v1.1.0
+   git push origin v1.1.0
+   ```
+
+2. Or open **Actions → release → Run workflow** and pick `patch`, `minor` or
+   `major`. The workflow updates `VERSION`, commits `chore(release): vX.Y.Z`,
+   pushes the commit and tag, then publishes.
+
+Every release contains `debian-fleet-patching-<version>.zip` and `.tar.gz` plus
+auto-generated release notes. The workflow refuses to publish when the tag and
+`VERSION` disagree.
+
+`ci` runs on every push to `main` and every pull request: `bash -n`, ShellCheck,
+compilation of the embedded Python blocks, `VERSION` format validation and
+`systemd-analyze verify` for all units.
+
+Commit messages follow Conventional Commits so the generated notes stay useful:
+`feat:` (minor), `fix:` (patch), `feat!:` or `BREAKING CHANGE:` (major),
+`docs:`, `chore:`, `ci:`.

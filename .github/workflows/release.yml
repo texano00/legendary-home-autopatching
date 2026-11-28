@@ -1,0 +1,108 @@
+name: release
+
+# Two ways to cut a release:
+#   1. push a semantic version tag:   git tag -a v1.2.3 -m v1.2.3 && git push origin v1.2.3
+#   2. run this workflow manually (Actions -> release -> Run workflow) and pick
+#      patch / minor / major; VERSION is bumped, committed and tagged for you.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Semantic version bump"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version
+        id: ver
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            current="$(tr -d '[:space:]' < VERSION)"
+            IFS=. read -r major minor patch <<< "$current"
+            case "${BUMP}" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              patch) patch=$((patch + 1)) ;;
+              *) echo "Unsupported bump: ${BUMP}"; exit 1 ;;
+            esac
+            version="${major}.${minor}.${patch}"
+            printf '%s\n' "$version" > VERSION
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add VERSION
+            git commit -m "chore(release): v${version}"
+            git tag -a "v${version}" -m "v${version}"
+            git push origin HEAD:main
+            git push origin "v${version}"
+            tag="v${version}"
+            echo "Bumped ${current} to ${version}"
+          else
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+            expected="$(tr -d '[:space:]' < VERSION)"
+            if [[ "${version}" != "${expected}" ]]; then
+              echo "Tag ${tag} does not match VERSION (${expected});" \
+                   "run the release workflow instead of tagging manually."
+              exit 1
+            fi
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate
+        run: |
+          set -euo pipefail
+          for f in scripts/* install.sh docker-patch.conf; do
+            bash -n "$f"
+          done
+          echo "Packaging debian-fleet-patching $(cat VERSION)"
+
+      - name: Build package
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          staging="debian-fleet-patching-${VERSION}"
+          mkdir -p "dist/${staging}"
+          cp -a README.md VERSION install.sh docker-patch.conf scripts systemd "dist/${staging}/"
+          chmod 0755 "dist/${staging}/install.sh" "dist/${staging}"/scripts/*
+          chmod 0644 "dist/${staging}/README.md" "dist/${staging}/VERSION" \
+                     "dist/${staging}/docker-patch.conf" "dist/${staging}"/systemd/*
+          (
+            cd dist
+            zip -qr "${staging}.zip" "${staging}"
+            tar -czf "${staging}.tar.gz" "${staging}"
+          )
+          ls -l dist
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/*.zip dist/*.tar.gz \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag
