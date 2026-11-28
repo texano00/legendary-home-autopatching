@@ -261,6 +261,21 @@ What it does:
 4. prints a diff between your `/etc/default/docker-patch` and the new
    `docker-patch.conf`, so newly added options are visible.
 
+### Authentication when using `sudo`
+
+`sudo` resets `HOME`, so a `gh auth login` done as your normal user is invisible
+to root. The command handles this: when run via `sudo` it reuses the calling
+user's `~/.config/gh` if root has no login of its own. Other options:
+
+```bash
+# one-off, without touching root's configuration
+export GH_TOKEN="$(gh auth token)"
+sudo --preserve-env=GH_TOKEN /usr/local/sbin/docker-patch-upgrade
+
+# or log root in once
+sudo gh auth login --with-token < <(gh auth token)
+```
+
 `/etc/default/docker-patch` and `/etc/telegram-alert.conf` are never
 overwritten — copy any new keys from the diff by hand. If the installed version
 already matches the target, the command exits without changing anything.

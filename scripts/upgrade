@@ -61,8 +61,27 @@ installed_version() {
 require_gh() {
   command -v gh >/dev/null 2>&1 ||
     die "gh CLI not found; install it from https://cli.github.com or upgrade manually (see README)"
-  if [[ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]] && ! gh auth status >/dev/null 2>&1; then
-    die "gh is not authenticated; run 'gh auth login' or export GH_TOKEN"
+
+  # sudo resets HOME, so a `gh auth login` done as the calling user is invisible
+  # to root. Reuse that user's gh configuration when root has none of its own.
+  local sudo_home="/home/${SUDO_USER:-}"
+  if [[ -z "${GH_CONFIG_DIR:-}" && -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" && -n "${SUDO_USER:-}" ]]; then
+    if [[ ! -e "${HOME:-/root}/.config/gh/hosts.yml" && -e "${sudo_home}/.config/gh/hosts.yml" ]]; then
+      export GH_CONFIG_DIR="${sudo_home}/.config/gh"
+      log "reusing the gh credentials of ${SUDO_USER} (${GH_CONFIG_DIR})"
+    fi
+  fi
+
+  if [[ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
+    return 0
+  fi
+
+  if ! gh auth status >/dev/null 2>&1; then
+    die "gh is not authenticated for user '$(id -un)'.
+       Either log in as root once:   sudo gh auth login --with-token < <(gh auth token)
+       or pass the token explicitly: export GH_TOKEN=\$(gh auth token)
+                                     sudo --preserve-env=GH_TOKEN ${0}
+       or point at a config:         sudo GH_CONFIG_DIR=\${HOME}/.config/gh ${0}"
   fi
 }
 
