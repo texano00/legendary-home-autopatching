@@ -256,7 +256,9 @@ PY
 make_rollback_override() {
   local out="$1"
   local json tmp
-  if ! json="$(compose config --format json)"; then
+  # stdout is JSON; compose warnings on stderr are already reported by the
+  # validation step above, so they are dropped here.
+  if ! json="$(compose config --format json 2>/dev/null)"; then
     return 1
   fi
   tmp="$(mktemp)"
@@ -468,7 +470,7 @@ process_project() {
 
   local rollback_error
   if ! rollback_error="$(make_rollback_override "$override" 2>&1)"; then
-    rollback_error="$(printf '%s' "$rollback_error" | tr '\n' ' ' | cut -c1-300)"
+    rollback_error="$(printf '%s' "$rollback_error" | sed '/level=warning/d' | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-300)"
     [[ -n "$rollback_error" ]] || rollback_error="could not establish a digest-pinned rollback point"
     log "SKIP project=${project} (${dir}): ${rollback_error}"
     SKIPPED=$((SKIPPED + 1))
