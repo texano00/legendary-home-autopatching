@@ -1,17 +1,38 @@
 #!/usr/bin/env bash
+# nightly-maintenance - Docker Compose patching followed by the OS patch stage.
+#
+# Both stages are configurable in /etc/default/docker-patch:
+#   OS_MAINTENANCE_SCRIPT    path of the OS updater (empty disables the stage)
+#   OS_MAINTENANCE_REQUIRED  1 = a missing OS script fails the run, 0 = skip it
 set -u
+
+CONFIG="/etc/default/docker-patch"
+if [[ -r "$CONFIG" ]]; then
+  # shellcheck disable=SC1090
+  . "$CONFIG"
+fi
+# Only default when unset: an explicitly empty value disables the OS stage.
+if [[ -z "${OS_MAINTENANCE_SCRIPT+x}" ]]; then
+  OS_MAINTENANCE_SCRIPT="/usr/local/sbin/daily-maintenance"
+fi
+: "${OS_MAINTENANCE_REQUIRED:=0}"
 
 echo "===== $(date -Is) Docker Compose maintenance starting ====="
 docker_rc=0
 /usr/local/sbin/docker-compose-patch || docker_rc=$?
 
-echo "===== $(date -Is) Debian OS maintenance starting ====="
 os_rc=0
-if [[ -x /usr/local/sbin/daily-maintenance ]]; then
-  /usr/local/sbin/daily-maintenance || os_rc=$?
+if [[ -z "$OS_MAINTENANCE_SCRIPT" ]]; then
+  echo "===== $(date -Is) OS maintenance disabled (OS_MAINTENANCE_SCRIPT is empty) ====="
+elif [[ -x "$OS_MAINTENANCE_SCRIPT" ]]; then
+  echo "===== $(date -Is) OS maintenance starting: ${OS_MAINTENANCE_SCRIPT} ====="
+  "$OS_MAINTENANCE_SCRIPT" || os_rc=$?
 else
-  echo "ERROR: /usr/local/sbin/daily-maintenance not found"
-  os_rc=127
+  echo "===== $(date -Is) OS maintenance skipped: ${OS_MAINTENANCE_SCRIPT} not found ====="
+  if [[ "$OS_MAINTENANCE_REQUIRED" == "1" ]]; then
+    echo "ERROR: OS_MAINTENANCE_REQUIRED=1 but ${OS_MAINTENANCE_SCRIPT} is missing"
+    os_rc=127
+  fi
 fi
 
 echo "===== $(date -Is) Maintenance finished; docker_rc=${docker_rc}; os_rc=${os_rc} ====="

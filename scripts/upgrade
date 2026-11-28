@@ -160,10 +160,40 @@ log "installing ${target} from ${pkg}"
 )
 
 if [[ -r "$CONFIG_FILE" && -f "$pkg/docker-patch.conf" ]]; then
-  log "configuration diff: ${CONFIG_FILE} (installed, untouched) vs new defaults"
-  if diff -u "$CONFIG_FILE" "$pkg/docker-patch.conf"; then
-    log "no configuration differences"
-  fi
+  log "comparing ${CONFIG_FILE} (left untouched) with the new defaults"
+  python3 - "$CONFIG_FILE" "$pkg/docker-patch.conf" <<'PY'
+import re
+import sys
+
+entry = re.compile(r'^([A-Z][A-Z0-9_]*)=(.*)$')
+
+
+def parse(path):
+    values = {}
+    with open(path) as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = entry.match(line)
+            if match:
+                values[match.group(1)] = match.group(2).strip().strip('"').strip("'")
+    return values
+
+
+current, defaults = parse(sys.argv[1]), parse(sys.argv[2])
+changed = [(k, current[k], defaults[k]) for k in defaults if k in current and current[k] != defaults[k]]
+missing = [k for k in defaults if k not in current]
+
+if not changed and not missing:
+    print("  no effective differences (comments and ordering may differ)")
+for name, mine, fresh in changed:
+    print(f"  kept your value   {name} = {mine!r}   (new default {fresh!r})")
+if missing:
+    print("  options missing from your file, add them for the new behaviour:")
+    for name in missing:
+        print(f"    {name} = {defaults[name]!r}")
+PY
 fi
 
 log "upgraded ${current} -> ${target}"

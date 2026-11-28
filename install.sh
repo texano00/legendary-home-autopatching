@@ -28,12 +28,25 @@ if [[ ! -e /etc/default/docker-patch ]]; then
   install -m 0644 docker-patch.conf /etc/default/docker-patch
 fi
 
-# The Telegram credentials file may pre-exist (shared with daily-maintenance),
-# so it is only created when missing and never overwritten afterwards.
+# Read the settings that affect what install.sh reports (unset config values
+# keep their defaults, an explicitly empty OS_MAINTENANCE_SCRIPT disables the
+# OS stage).
 TELEGRAM_CONF="/etc/telegram-alert.conf"
+OS_MAINTENANCE_SCRIPT="/usr/local/sbin/daily-maintenance"
 if [[ -r /etc/default/docker-patch ]]; then
-  configured_conf="$(set +u; . /etc/default/docker-patch >/dev/null 2>&1; printf '%s' "${TELEGRAM_CONF:-}")"
-  [[ -n "$configured_conf" ]] && TELEGRAM_CONF="$configured_conf"
+  while IFS='|' read -r configured_telegram configured_os; do
+    if [[ "$configured_telegram" != "<unset>" && -n "$configured_telegram" ]]; then
+      TELEGRAM_CONF="$configured_telegram"
+    fi
+    if [[ "$configured_os" != "<unset>" ]]; then
+      OS_MAINTENANCE_SCRIPT="$configured_os"
+    fi
+  done < <(
+    set +u
+    # shellcheck disable=SC1090
+    . /etc/default/docker-patch >/dev/null 2>&1
+    printf '%s|%s\n' "${TELEGRAM_CONF-<unset>}" "${OS_MAINTENANCE_SCRIPT-<unset>}"
+  )
 fi
 if [[ ! -e "$TELEGRAM_CONF" ]]; then
   install -d -m 0755 "$(dirname "$TELEGRAM_CONF")"
@@ -51,9 +64,14 @@ if [[ -r "$TELEGRAM_CONF" ]]; then
   )"
 fi
 
-if [[ ! -x /usr/local/sbin/daily-maintenance ]]; then
-  echo "WARNING: existing OS updater /usr/local/sbin/daily-maintenance not found."
-  echo "Create/verify it before enabling fleet-maintenance.timer."
+if [[ -z "$OS_MAINTENANCE_SCRIPT" ]]; then
+  echo "OS maintenance stage disabled (OS_MAINTENANCE_SCRIPT is empty): Docker patching only."
+elif [[ -x "$OS_MAINTENANCE_SCRIPT" ]]; then
+  echo "OS maintenance stage: ${OS_MAINTENANCE_SCRIPT}"
+else
+  echo "WARNING: OS updater ${OS_MAINTENANCE_SCRIPT} not found."
+  echo "         Point OS_MAINTENANCE_SCRIPT at it, leave it empty for Docker-only runs,"
+  echo "         or set OS_MAINTENANCE_REQUIRED=1 to fail the nightly run instead of skipping."
 fi
 if (( telegram_ready )); then
   echo "Telegram credentials found in ${TELEGRAM_CONF}."

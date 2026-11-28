@@ -80,10 +80,12 @@ Rules:
    migrations or external dependencies.
 10. Run the included dry-run first and inspect the proposed updates before
     enabling automatic deployment.
-11. The fleet timer runs the Docker stage first and then invokes the existing
-    `/usr/local/sbin/daily-maintenance`. Keep that OS script in place. Its old
-    standalone `daily-maintenance.timer` should be disabled to prevent duplicate
-    OS patch runs.
+11. The fleet timer runs the Docker stage first and then the OS stage configured
+    in `OS_MAINTENANCE_SCRIPT` (default `/usr/local/sbin/daily-maintenance`).
+    Leave it empty for Docker-only runs. A missing OS script is skipped with a
+    warning unless `OS_MAINTENANCE_REQUIRED="1"`. If you keep the old
+    standalone `daily-maintenance.timer`, disable it to avoid duplicate OS patch
+    runs.
 12. Running `docker compose up` as root on files owned by another user lets that
     user influence what root deploys. Keep project directories writable only by
     trusted users.
@@ -94,7 +96,10 @@ Rules:
 - Docker Engine and `docker compose` plugin v2.24 or newer (uses
   `docker compose config --format json`)
 - `skopeo`, `curl`, `python3` and `python3-yaml`
-- Existing `/usr/local/sbin/daily-maintenance` OS update script
+- Outbound HTTPS access to Telegram and container registries
+- Optional: an OS update script (for example `/usr/local/sbin/daily-maintenance`)
+  if you want the nightly unit to patch the OS as well; see
+  `OS_MAINTENANCE_SCRIPT`
 - A Telegram bot token and chat id. They live in `/etc/telegram-alert.conf`
   (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_SERVER_NAME`); `install.sh`
   creates that file with mode `0600` from `telegram-alert.conf.example` when it
@@ -266,8 +271,9 @@ What it does:
    archive `VERSION` matches the release tag;
 3. runs the bundled `install.sh` with `SKIP_APT=1`, so only the package files
    and units are replaced;
-4. prints a diff between your `/etc/default/docker-patch` and the new
-   `docker-patch.conf`, so newly added options are visible.
+4. lists the settings that differ between your `/etc/default/docker-patch` and
+   the new defaults, plus any options missing from your file, ignoring comments
+   and ordering.
 
 ### Authentication when using `sudo`
 
@@ -321,6 +327,8 @@ cd debian-fleet-patching-<version> && sudo ./install.sh
 | `HEALTH_INTERVAL` | `5` | Seconds between health polls |
 | `SKOPEO_AUTHFILE` | `/root/.docker/config.json` | Registry credentials file for `skopeo` (ignored when it does not exist) |
 | `TELEGRAM_CONF` | `/etc/telegram-alert.conf` | Telegram credentials file used by all alerting scripts |
+| `OS_MAINTENANCE_SCRIPT` | `/usr/local/sbin/daily-maintenance` | OS updater run after the Docker stage; empty disables the stage |
+| `OS_MAINTENANCE_REQUIRED` | `0` | `1` makes a missing OS updater fail the nightly run instead of skipping it |
 | `KEEP_BACKUPS_DAYS` | `30` | Backup retention in days, `0` disables pruning |
 
 `STATE_ROOT` and `LOCK_FILE` are only overridden for testing; the defaults are
