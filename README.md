@@ -103,6 +103,24 @@ Supported and skipped cases:
 
 Set `ENV_FILES=""` to disable env handling and only patch literal tags.
 
+### Why a run can take a while
+
+Every unique repository is listed once per run with `skopeo list-tags`. Big
+registries are slow to enumerate: `ghcr.io/immich-app/immich-server` publishes
+more than 1000 tags, so a single listing needs several paginated API calls (tens
+of seconds), and Immich needs it for both `immich-server` and
+`immich-machine-learning`. The progress is logged:
+
+```
+[..] querying registry tags for ghcr.io/immich-app/immich-server (large repositories can take up to 120s)
+[..] ghcr.io/immich-app/immich-server: 1180 tags in 34.2s
+```
+
+Results are cached in `/var/lib/docker-compose-patch/tagcache` for
+`TAG_CACHE_TTL` (6 hours), so repeated dry runs and the nightly run reuse them,
+and a single listing is bounded by `SKOPEO_TIMEOUT`. Projects under directories
+in `EXCLUDE_PATHS` and projects without running containers are never queried.
+
 ## Important behavior and limitations
 
 1. Only explicit, literal image tags in Compose `image:` lines with stable
@@ -396,6 +414,8 @@ cd debian-fleet-patching-<version> && sudo ./install.sh
 | `HEALTH_TIMEOUT` | `180` | Maximum seconds to wait for verification |
 | `HEALTH_INTERVAL` | `5` | Seconds between health polls |
 | `SKOPEO_AUTHFILE` | `/root/.docker/config.json` | Registry credentials file for `skopeo` (ignored when it does not exist) |
+| `TAG_CACHE_TTL` | `21600` | Cache registry tag listings for this many seconds (`0` disables) |
+| `SKOPEO_TIMEOUT` | `120` | Maximum seconds per registry tag listing before the repository is skipped |
 | `TELEGRAM_CONF` | `/etc/telegram-alert.conf` | Telegram credentials file used by all alerting scripts |
 | `OS_MAINTENANCE_SCRIPT` | `/usr/local/sbin/daily-maintenance` | OS updater run after the Docker stage; empty disables the stage |
 | `OS_MAINTENANCE_REQUIRED` | `0` | `1` makes a missing OS updater fail the nightly run instead of skipping it |

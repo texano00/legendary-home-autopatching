@@ -19,6 +19,9 @@ fi
 : "${STABLE_SECONDS:=60}"
 : "${ONLY_RUNNING_PROJECTS:=1}"
 : "${SKOPEO_AUTHFILE:=/root/.docker/config.json}"
+: "${TAG_CACHE_TTL:=21600}"
+: "${SKOPEO_TIMEOUT:=120}"
+export TAG_CACHE_TTL SKOPEO_TIMEOUT
 : "${TELEGRAM_CONF:=/etc/telegram-alert.conf}"
 : "${EXCLUDE_DIRS:=.git node_modules vendor data database databases volume volumes backup backups cache caches logs lost+found}"
 # Directories (absolute, or relative to COMPOSE_ROOT) that are never scanned.
@@ -35,6 +38,7 @@ fi
 : "${KEEP_BACKUPS_DAYS:=30}"
 : "${LOCK_FILE:=/run/lock/docker-compose-patch.lock}"
 : "${VERSION_FILE:=/usr/local/share/debian-fleet-patching/VERSION}"
+export STATE_ROOT
 
 BACKUP_ROOT="${STATE_ROOT}/backups"
 DRY_RUN=0
@@ -374,11 +378,37 @@ build_plan() {
   python3 - "$plan" "$SKOPEO_AUTHFILE" "$env_count" "$@" <<'PY'
 import json, os, re, subprocess, sys
 
+import datetime
+import hashlib
+import time
+
 plan_path, auth = sys.argv[1], sys.argv[2]
 env_count = int(sys.argv[3])
 rest = sys.argv[4:]
 env_files = rest[:env_count]
 compose_files = rest[env_count:]
+
+def env_int(name, default=0):
+    try:
+        return int(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+def logmsg(text):
+    stamp = datetime.datetime.now().astimezone().strftime("[%Y-%m-%d %H:%M:%S%z]")
+    print(f"{stamp} {text}", file=sys.stderr, flush=True)
+
+# Big registries (ghcr.io for Immich publishes more than 1000 tags per repo)
+# need paginated listings, so results are cached for TAG_CACHE_TTL seconds and
+# every lookup is bounded by SKOPEO_TIMEOUT.
+cache_ttl = env_int("TAG_CACHE_TTL", 21600)
+skopeo_timeout = env_int("SKOPEO_TIMEOUT", 120)
+cache_dir = os.path.join(os.environ.get("STATE_ROOT", "/var/lib/docker-compose-patch"), "tagcache")
+if cache_ttl > 0:
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+    except OSError:
+        cache_ttl = 0
 
 IMAGE_RX = re.compile(r'^(\s*image:\s*)(["\']?)([^\s"\']+)(["\']?)(\s*(?:#.*)?)$')
 SEMVER = re.compile(r'^(v?)(\d+)\.(\d+)\.(\d+)$')
@@ -438,19 +468,65 @@ def split_semver(ref):
 auth_args = ["--authfile", auth] if auth and auth != "-" and os.path.exists(auth) else []
 tag_cache = {}
 
+def cache_file_for(repo):
+    digest = hashlib.sha256(repo.encode()).hexdigest()[:20]
+    return os.path.join(cache_dir, digest + ".json")
+
+def read_cache(repo):
+    if cache_ttl <= 0:
+        return None
+    try:
+        with open(cache_file_for(repo)) as handle:
+            data = json.load(handle)
+        if data.get("repo") == repo and time.time() - float(data.get("time", 0)) < cache_ttl:
+            return data.get("tags") or []
+    except Exception:
+        return None
+    return None
+
+def write_cache(repo, tags):
+    if cache_ttl <= 0:
+        return
+    path = cache_file_for(repo)
+    try:
+        with open(path + ".tmp", "w") as handle:
+            json.dump({"repo": repo, "time": time.time(), "tags": tags}, handle)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
+
 def tags_for(repo):
-    if repo not in tag_cache:
+    if repo in tag_cache:
+        return tag_cache[repo]
+
+    cached = read_cache(repo)
+    if cached is not None:
+        logmsg(f"registry tags for {repo} taken from cache ({len(cached)} tags)")
+        tag_cache[repo] = cached
+        return cached
+
+    logmsg(f"querying registry tags for {repo} (large repositories can take up to {skopeo_timeout}s)")
+    started = time.time()
+    try:
         proc = subprocess.run(["skopeo", "list-tags", *auth_args, "docker://" + repo],
-                              text=True, capture_output=True)
-        if proc.returncode:
-            print(f"Registry tag lookup failed for {repo}: {proc.stderr.strip()}", file=sys.stderr)
-            tag_cache[repo] = []
-        else:
-            try:
-                tag_cache[repo] = json.loads(proc.stdout).get("Tags", []) or []
-            except Exception:
-                tag_cache[repo] = []
-    return tag_cache[repo]
+                              text=True, capture_output=True, timeout=skopeo_timeout or None)
+    except subprocess.TimeoutExpired:
+        logmsg(f"WARNING: tag lookup for {repo} timed out after {skopeo_timeout}s; repository skipped")
+        tag_cache[repo] = []
+        return []
+
+    if proc.returncode:
+        logmsg(f"WARNING: registry tag lookup failed for {repo}: {proc.stderr.strip()[:300]}")
+        tag_cache[repo] = []
+        return []
+    try:
+        tags = json.loads(proc.stdout).get("Tags", []) or []
+    except Exception:
+        tags = []
+    logmsg(f"{repo}: {len(tags)} tags in {time.time() - started:.1f}s")
+    write_cache(repo, tags)
+    tag_cache[repo] = tags
+    return tags
 
 def newer_patches(repo, old_tag):
     """Tags of repo newer than old_tag, same 'v' prefix and same major.minor."""
