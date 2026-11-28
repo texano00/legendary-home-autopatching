@@ -13,6 +13,8 @@ maintenance, plus a combined weekly Telegram report.
   they are merged into one project as an overlay chain, base file first,
   remaining files alphabetically after it (`-f base -f overlay ...`)
 - Only projects with running containers are patched (`ONLY_RUNNING_PROJECTS=1`)
+- Env files read for `${VARIABLE}` image tags: `.env` in each project directory
+  (`ENV_FILES`)
 - File-level exclusions (`EXCLUDE_FILE_PATTERNS`): none by default
 - Excluded directory names: `.git`, `node_modules`, `vendor`, `data`, `database`,
   `databases`, `volume`, `volumes`, `backup`, `backups`, `cache`, `caches`,
@@ -59,6 +61,47 @@ Rules:
    Entries are absolute paths, or relative to `COMPOSE_ROOT`, and the default is
    `${COMPOSE_ROOT}/bin` (`/home/mandalorian/bin`). Set it to an empty string to
    scan everything, or list several paths separated by spaces.
+
+## Image tags driven by `.env`
+
+Many stacks keep the version outside the Compose file, for example Immich:
+
+```yaml
+services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}
+```
+
+```bash
+# .env
+IMMICH_VERSION=v3.0.3
+```
+
+For these projects the bump is applied to the env file, not the Compose file:
+
+1. `.env` (or every name listed in `ENV_FILES`) is discovered per project and
+   logged as `env_files=…`;
+2. the tag is resolved exactly like docker compose does, so `v3.0.3` is checked
+   against `ghcr.io/immich-app/immich-server`;
+3. when a newer patch exists for *every* repository using that variable, the
+   variable is rewritten in place (`IMMICH_VERSION=v3.0.4`) with the previous
+   value kept as a `# Previous (…)` comment;
+4. `docker compose pull` / `up -d` run with the same project directory, so
+   compose reads the updated `.env` automatically — no `--env-file` juggling.
+
+The env file is backed up and restored exactly like the Compose files, so a
+rollback puts the old version back.
+
+Supported and skipped cases:
+
+- supported: one variable per image reference, a plain `vX.Y.Z` / `X.Y.Z` value,
+  quoted or unquoted, `export` prefixes;
+- skipped: several variables in one reference (`${A}-${B}`), values that do not
+  resolve to a pinned semver (`release`, `latest`, `-cuda` suffixes), variables
+  defined only in the shell environment, and variables whose repositories do not
+  all publish the same newer patch tag.
+
+Set `ENV_FILES=""` to disable env handling and only patch literal tags.
 
 ## Important behavior and limitations
 
@@ -344,6 +387,7 @@ cd debian-fleet-patching-<version> && sudo ./install.sh
 | `MAX_DEPTH` | `3` | Directory depth below the root that is scanned |
 | `COMPOSE_FILE_PATTERNS` | `compose.yaml compose.yml docker-compose*.yaml docker-compose*.yml` | Globs of discovered Compose files |
 | `EXCLUDE_FILE_PATTERNS` | empty | Globs of files to ignore, for example alternate variants |
+| `ENV_FILES` | `.env` | Env files (relative to each project) used to resolve and bump `${VARIABLE}` image tags; empty disables |
 | `EXCLUDE_DIRS` | `.git node_modules vendor data database ...` | Directory basenames never scanned |
 | `EXCLUDE_PATHS` | `${COMPOSE_ROOT}/bin` | Whole directory trees never scanned (absolute or relative to the root, space separated, empty disables) |
 | `HEALTH_POLICY` | `running` | `running` = containers must stay up for `STABLE_SECONDS`, healthchecks ignored; `strict` = a `healthy` healthcheck is required too |

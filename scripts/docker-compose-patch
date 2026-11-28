@@ -28,6 +28,9 @@ if [[ -z "${EXCLUDE_PATHS+x}" ]]; then
 fi
 : "${COMPOSE_FILE_PATTERNS:=compose.yaml compose.yml docker-compose*.yaml docker-compose*.yml}"
 : "${EXCLUDE_FILE_PATTERNS:=}"
+# Env files consulted for ${VARIABLE} image tags, relative to each project
+# directory (absolute values are used as-is). Empty disables env handling.
+: "${ENV_FILES:=.env}"
 : "${STATE_ROOT:=/var/lib/docker-compose-patch}"
 : "${KEEP_BACKUPS_DAYS:=30}"
 : "${LOCK_FILE:=/run/lock/docker-compose-patch.lock}"
@@ -46,6 +49,8 @@ CUR_DIR=""
 CUR_FILES=()
 ORIG_FILES=()
 ORIG_BACKUPS=()
+# Env files (.env by default) discovered for the current project.
+CUR_ENV_FILES=()
 # Reason recorded by wait_healthy() when verification fails.
 HEALTH_SUMMARY=""
 # Projects that could not be evaluated, reported in one summary alert.
@@ -126,9 +131,14 @@ ${text}"
 
 notify_failure() {
   local project="$1" detail="$2"
+  local env_line=""
+  if (( ${#CUR_ENV_FILES[@]} > 0 )); then
+    env_line="
+ENV FILES: ${CUR_ENV_FILES[*]}"
+  fi
   telegram "🚨 DOCKER COMPOSE PATCH FAILURE
 PROJECT: ${project}
-COMPOSE FILES: ${CUR_FILES[*]:-unknown}
+COMPOSE FILES: ${CUR_FILES[*]:-unknown}${env_line}
 DETAIL: ${detail}
 ACTION: Check journalctl -u fleet-maintenance.service" || true
 }
@@ -352,105 +362,266 @@ PY
   return "$rc"
 }
 
-# Build the update plan: {old_ref: new_ref} across every Compose file of the
-# project. Registry tags are queried once per repository.
+# Build the update plan:
+#   {"images": {"repo:tag": "repo:tag"},
+#    "env":    {"VAR": {"old": "v1.2.3", "new": "v1.2.4", "files": ["/p/.env"]}}}
+# "images" covers literal tags in Compose files, "env" covers tags written as
+# ${VARIABLE} and resolved from an env file. Registry tags are queried once per
+# repository.
 build_plan() {
   local plan="$1"; shift
-  python3 - "$plan" "$SKOPEO_AUTHFILE" "$@" <<'PY'
+  local env_count="$1"; shift
+  python3 - "$plan" "$SKOPEO_AUTHFILE" "$env_count" "$@" <<'PY'
 import json, os, re, subprocess, sys
 
 plan_path, auth = sys.argv[1], sys.argv[2]
-files = sys.argv[3:]
-rx = re.compile(r'^(\s*image:\s*)(["\']?)([^\s"\']+)(["\']?)(\s*(?:#.*)?)$')
+env_count = int(sys.argv[3])
+rest = sys.argv[4:]
+env_files = rest[:env_count]
+compose_files = rest[env_count:]
 
-def split_ref(ref):
-    if "@" in ref or "${" in ref:
+IMAGE_RX = re.compile(r'^(\s*image:\s*)(["\']?)([^\s"\']+)(["\']?)(\s*(?:#.*)?)$')
+SEMVER = re.compile(r'^(v?)(\d+)\.(\d+)\.(\d+)$')
+ENV_LINE = re.compile(r'^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$')
+VAR_USE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+
+def parse_env(path):
+    values = {}
+    try:
+        handle = open(path)
+    except OSError:
+        return values
+    with handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            match = ENV_LINE.match(line)
+            if not match:
+                continue
+            value = match.group(2).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            values[match.group(1)] = value
+    return values
+
+env_values = {}
+for path in env_files:
+    for name, value in parse_env(path).items():
+        entry = env_values.setdefault(name, {"value": value, "files": []})
+        if path not in entry["files"]:
+            entry["files"].append(path)
+
+def var_pattern(name):
+    return re.compile(
+        r'\$\{' + re.escape(name) + r'(?::-([^}]*))?\}|\$' + re.escape(name) + r'(?![A-Za-z0-9_])'
+    )
+
+def image_refs(path):
+    with open(path) as handle:
+        for line in handle:
+            match = IMAGE_RX.match(line.rstrip("\n"))
+            if match:
+                yield match.group(3)
+
+def split_semver(ref):
+    if "@" in ref:
         return None
-    if ":" not in ref.rsplit("/", 1)[-1]:
+    last = ref.rsplit("/", 1)[-1]
+    if ":" not in last:
         return None
     repo, tag = ref.rsplit(":", 1)
-    if not re.fullmatch(r'\d+\.\d+\.\d+', tag):
+    if not SEMVER.match(tag):
         return None
     return repo, tag
 
-refs = []
-seen_repos = set()
-for path in files:
-    with open(path) as f:
-        for line in f:
-            m = rx.match(line.rstrip("\n"))
-            if not m:
-                continue
-            parsed = split_ref(m.group(3))
-            if not parsed:
-                continue
-            repo, tag = parsed
-            if repo in seen_repos:
-                continue
-            seen_repos.add(repo)
-            refs.append((repo, tag))
-
 auth_args = ["--authfile", auth] if auth and auth != "-" and os.path.exists(auth) else []
-updates = {}
-for repo, old in refs:
-    p = subprocess.run(["skopeo", "list-tags", *auth_args, "docker://" + repo],
-                       text=True, capture_output=True)
-    if p.returncode:
-        print(f"Registry tag lookup failed for {repo}: {p.stderr.strip()}", file=sys.stderr)
-        continue
-    try:
-        tags = json.loads(p.stdout).get("Tags", []) or []
-    except Exception:
-        continue
-    major, minor, patch = map(int, old.split("."))
-    candidates = []
-    for tag in tags:
-        if not re.fullmatch(r'\d+\.\d+\.\d+', tag):
-            continue
-        a, b, c = map(int, tag.split("."))
-        if a == major and b == minor and c > patch:
-            candidates.append((c, tag))
-    if candidates:
-        updates[repo + ":" + old] = repo + ":" + max(candidates)[1]
+tag_cache = {}
 
-with open(plan_path, "w") as f:
-    json.dump(updates, f, indent=2)
+def tags_for(repo):
+    if repo not in tag_cache:
+        proc = subprocess.run(["skopeo", "list-tags", *auth_args, "docker://" + repo],
+                              text=True, capture_output=True)
+        if proc.returncode:
+            print(f"Registry tag lookup failed for {repo}: {proc.stderr.strip()}", file=sys.stderr)
+            tag_cache[repo] = []
+        else:
+            try:
+                tag_cache[repo] = json.loads(proc.stdout).get("Tags", []) or []
+            except Exception:
+                tag_cache[repo] = []
+    return tag_cache[repo]
+
+def newer_patches(repo, old_tag):
+    """Tags of repo newer than old_tag, same 'v' prefix and same major.minor."""
+    old = SEMVER.match(old_tag)
+    if not old:
+        return []
+    prefix, major, minor, patch = old.group(1), int(old.group(2)), int(old.group(3)), int(old.group(4))
+    found = {}
+    for tag in tags_for(repo):
+        candidate = SEMVER.match(tag)
+        if not candidate or candidate.group(1) != prefix:
+            continue
+        if int(candidate.group(2)) != major or int(candidate.group(3)) != minor:
+            continue
+        if int(candidate.group(4)) > patch:
+            found[int(candidate.group(4))] = tag
+    return [found[key] for key in sorted(found)]
+
+plain_refs = []
+var_refs = []
+for path in compose_files:
+    for ref in image_refs(path):
+        if "@" in ref:
+            continue
+        uses = VAR_USE.findall(ref)
+        if not uses:
+            plain_refs.append(ref)
+            continue
+        # Only single-variable references such as repo:${VERSION} are supported.
+        names = {matched[0] or matched[1] for matched in uses}
+        if len(uses) != 1 or len(names) != 1:
+            continue
+        name = names.pop()
+        if name not in env_values:
+            continue
+        resolved = var_pattern(name).sub(env_values[name]["value"], ref)
+        if "$" in resolved:
+            continue
+        parsed = split_semver(resolved)
+        if not parsed:
+            continue
+        var_refs.append((name, parsed[0], parsed[1]))
+
+images = {}
+seen_refs = set()
+for ref in plain_refs:
+    parsed = split_semver(ref)
+    if not parsed or ref in seen_refs:
+        continue
+    seen_refs.add(ref)
+    repo, tag = parsed
+    candidates = newer_patches(repo, tag)
+    if candidates:
+        images[ref] = repo + ":" + candidates[-1]
+
+# A variable may drive several images (immich-server and immich-machine-learning
+# share IMMICH_VERSION), so the new tag must exist for every repository involved.
+by_var = {}
+for name, repo, tag in var_refs:
+    entry = by_var.setdefault(name, {"old": tag, "repos": set()})
+    if entry["old"] != tag:
+        entry["old"] = None
+    entry["repos"].add(repo)
+
+env_updates = {}
+for name, info in by_var.items():
+    if not info["old"]:
+        continue
+    per_repo = [newer_patches(repo, info["old"]) for repo in sorted(info["repos"])]
+    if not per_repo or not all(per_repo):
+        continue
+    common = set(per_repo[0])
+    for candidates in per_repo[1:]:
+        common &= set(candidates)
+    if not common:
+        continue
+    best = max(common, key=lambda tag: int(SEMVER.match(tag).group(4)))
+    env_updates[name] = {"old": info["old"], "new": best, "files": env_values[name]["files"]}
+
+with open(plan_path, "w") as handle:
+    json.dump({"images": images, "env": env_updates}, handle, indent=2)
 PY
 }
 
-# Rewrite image lines in every Compose file according to the plan, keeping the
-# previous reference as a timestamped comment above the new line.
+plan_has_updates() {
+  python3 -c '
+import json, sys
+plan = json.load(open(sys.argv[1]))
+sys.exit(0 if (plan.get("images") or plan.get("env")) else 1)
+' "$1"
+}
+
+# Rewrite image lines in every Compose file and the matching variables in the
+# env files, keeping the previous value as a timestamped comment above the new
+# line.
 apply_plan() {
   local plan="$1"; shift
-  python3 - "$plan" "$@" <<'PY'
+  local env_count="$1"; shift
+  python3 - "$plan" "$env_count" "$@" <<'PY'
 import datetime, json, re, sys
 
 plan_path = sys.argv[1]
-files = sys.argv[2:]
-updates = json.load(open(plan_path))
-rx = re.compile(r'^(\s*image:\s*)(["\']?)([^\s"\']+)(["\']?)(\s*(?:#.*)?)$')
+env_count = int(sys.argv[2])
+rest = sys.argv[3:]
+env_files = rest[:env_count]
+compose_files = rest[env_count:]
+
+plan = json.load(open(plan_path))
+image_updates = plan.get("images") or {}
+env_updates = plan.get("env") or {}
+IMAGE_RX = re.compile(r'^(\s*image:\s*)(["\']?)([^\s"\']+)(["\']?)(\s*(?:#.*)?)$')
+ENV_LINE = re.compile(r'^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)=(.*)$')
 stamp = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %z")
 
-for path in files:
-    with open(path) as f:
-        lines = f.readlines()
-    out = []
-    changed = 0
-    for line in lines:
-        raw = line.rstrip("\n")
-        m = rx.match(raw)
-        if m and m.group(3) in updates:
+if image_updates:
+    for path in compose_files:
+        with open(path) as handle:
+            lines = handle.readlines()
+        out = []
+        changed = 0
+        for line in lines:
+            raw = line.rstrip("\n")
+            match = IMAGE_RX.match(raw)
+            if match and match.group(3) in image_updates:
+                nl = "\n" if line.endswith("\n") else ""
+                indent = match.group(1).split("image:")[0]
+                out.append(f"{indent}# Previous ({stamp}): {raw.strip()}\n")
+                out.append(
+                    f"{match.group(1)}{match.group(2)}{image_updates[match.group(3)]}"
+                    f"{match.group(4)}{match.group(5)}{nl}"
+                )
+                changed += 1
+            else:
+                out.append(line)
+        if changed:
+            with open(path, "w") as handle:
+                handle.writelines(out)
+            print(f"{path}: {changed} image reference(s) updated")
+
+if env_updates:
+    for path in env_files:
+        with open(path) as handle:
+            lines = handle.readlines()
+        out = []
+        changed = 0
+        for line in lines:
+            raw = line.rstrip("\n")
+            match = ENV_LINE.match(raw)
+            if not match or match.group(2) not in env_updates:
+                out.append(line)
+                continue
+            name = match.group(2)
+            update = env_updates[name]
+            raw_value = match.group(3).strip()
+            quote = ""
+            if len(raw_value) >= 2 and raw_value[0] == raw_value[-1] and raw_value[0] in "\"'":
+                quote = raw_value[0]
+                current = raw_value[1:-1]
+            else:
+                current = raw_value
+            if current != update["old"]:
+                out.append(line)
+                continue
             nl = "\n" if line.endswith("\n") else ""
-            indent = m.group(1).split("image:")[0]
-            out.append(f"{indent}# Previous ({stamp}): {raw.strip()}\n")
-            out.append(f"{m.group(1)}{m.group(2)}{updates[m.group(3)]}{m.group(4)}{m.group(5)}{nl}")
+            out.append(f"# Previous ({stamp}): {name}={raw_value}\n")
+            out.append(f"{match.group(1)}{name}={quote}{update['new']}{quote}{nl}")
             changed += 1
-        else:
-            out.append(line)
-    if changed:
-        with open(path, "w") as f:
-            f.writelines(out)
-        print(f"{path}: {changed} image reference(s) updated")
+        if changed:
+            with open(path, "w") as handle:
+                handle.writelines(out)
+            print(f"{path}: {changed} variable(s) updated")
 PY
 }
 
@@ -471,9 +642,10 @@ prune_backups() {
 
 process_project() {
   local dir="$1"; shift
-  local project backup key override plan f dst
+  local project backup key override plan f dst name candidate
   CUR_DIR="$dir"
   CUR_FILES=("$@")
+  CUR_ENV_FILES=()
   ORIG_FILES=()
   ORIG_BACKUPS=()
 
@@ -484,7 +656,18 @@ process_project() {
   plan="${backup}.plan"
   mkdir -p "${BACKUP_ROOT}/${RUN_ID}"
 
-  log "Inspecting project=${project} dir=${dir} files=${CUR_FILES[*]}"
+  # Env files are where docker compose reads ${VARIABLE} interpolations from.
+  for name in $ENV_FILES; do
+    case "$name" in
+      /*) candidate="$name" ;;
+      *) candidate="${dir}/${name}" ;;
+    esac
+    if [[ -f "$candidate" ]]; then
+      CUR_ENV_FILES+=("$candidate")
+    fi
+  done
+
+  log "Inspecting project=${project} dir=${dir} files=${CUR_FILES[*]} env_files=${CUR_ENV_FILES[*]:-none}"
 
   # By default only stacks that are actually running are worth patching.
   # A failing 'compose ps' (for example a broken file) falls through to the
@@ -521,21 +704,21 @@ process_project() {
     return 0
   fi
 
-  for f in "${CUR_FILES[@]}"; do
+  for f in "${CUR_FILES[@]}" "${CUR_ENV_FILES[@]}"; do
     dst="${backup}.$(basename "$f").original"
     cp -a "$f" "$dst"
     ORIG_FILES+=("$f")
     ORIG_BACKUPS+=("$dst")
   done
 
-  if ! build_plan "$plan" "${CUR_FILES[@]}"; then
+  if ! build_plan "$plan" "${#CUR_ENV_FILES[@]}" "${CUR_ENV_FILES[@]}" "${CUR_FILES[@]}"; then
     rm -f "$override" "${ORIG_BACKUPS[@]}"
     FAILED=$((FAILED + 1))
     notify_failure "$project" "Could not generate image update plan for: ${CUR_FILES[*]}"
     return 0
   fi
 
-  if [[ ! -s "$plan" || "$(cat "$plan")" == "{}" ]]; then
+  if ! plan_has_updates "$plan"; then
     log "No eligible patch updates for ${project}"
     rm -f "$override" "${ORIG_BACKUPS[@]}" "$plan"
     return 0
@@ -548,11 +731,11 @@ process_project() {
   fi
 
   log "Applying image updates for ${project}"
-  if ! apply_plan "$plan" "${CUR_FILES[@]}" || ! compose config -q; then
+  if ! apply_plan "$plan" "${#CUR_ENV_FILES[@]}" "${CUR_ENV_FILES[@]}" "${CUR_FILES[@]}" || ! compose config -q; then
     restore_originals
     rm -f "$override" "${ORIG_BACKUPS[@]}" "$plan"
     FAILED=$((FAILED + 1))
-    notify_failure "$project" "Rewriting or re-validating the patched Compose file(s) failed; original file(s) restored"
+    notify_failure "$project" "Rewriting or re-validating the patched Compose/env file(s) failed; original file(s) restored"
     return 0
   fi
 
@@ -564,6 +747,7 @@ process_project() {
     telegram "✅ DOCKER COMPOSE PATCH SUCCESS
 PROJECT: ${project}
 COMPOSE FILES: ${CUR_FILES[*]}
+ENV FILES: ${CUR_ENV_FILES[*]:-none}
 IMAGE CHANGES: $(cat "$plan")
 VERIFICATION: running and stable for ${STABLE_SECONDS}s (policy=${HEALTH_POLICY})"
     rm -f "$override" "${ORIG_BACKUPS[@]}" "$plan"
@@ -571,10 +755,10 @@ VERIFICATION: running and stable for ${STABLE_SECONDS}s (policy=${HEALTH_POLICY}
   fi
 
   local first_reason="${HEALTH_SUMMARY:-image pull or compose up failed}"
-  log "FAILURE project=${project} (${first_reason}); restoring original Compose file(s) and digest-pinned images"
+  log "FAILURE project=${project} (${first_reason}); restoring original Compose/env file(s) and digest-pinned images"
   restore_originals
   if compose -f "$override" up -d --pull never && wait_healthy; then
-    notify_failure "$project" "Updated deployment failed verification: ${first_reason}. Original Compose file(s) and digest-pinned images were restored and the rollback verified."
+    notify_failure "$project" "Updated deployment failed verification: ${first_reason}. Original Compose/env file(s) and digest-pinned images were restored and the rollback verified."
     rm -f "$override" "${ORIG_BACKUPS[@]}" "$plan"
   else
     notify_failure "$project" "Updated deployment failed verification: ${first_reason}. Rollback also failed (${HEALTH_SUMMARY:-unknown}). MANUAL INTERVENTION REQUIRED. Rollback override: ${override}"
