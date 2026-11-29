@@ -23,7 +23,7 @@ maintenance, plus a combined weekly Telegram report.
   i.e. `/home/mandalorian/bin` with the default root
 - Docker patch window: daily, starting at 04:00 Europe/Rome
 - OS maintenance: runs after Docker maintenance completes
-- Weekly combined report: Sunday 08:00 Europe/Rome
+- Weekly summary report: Sunday 08:00 Europe/Rome
 - Health policy: `running` — containers must stay up for 60 s (`HEALTH_POLICY`,
   `STABLE_SECONDS`)
 - Backup retention: 30 days (`KEEP_BACKUPS_DAYS`)
@@ -439,6 +439,35 @@ Manual production run (not dry-run):
 ```bash
 sudo systemctl start fleet-maintenance.service
 ```
+
+## Weekly report
+
+`weekly-patch-report` (Sunday 08:00) sends aggregates only — no logs, no
+package lists:
+
+```text
+📊 WEEKLY PATCH REPORT
+debian-websites · 1.6.1 · last 7 days
+
+🔄 maintenance: 3 run(s), 2 ok, 1 failed
+🐳 docker: 6 updated, 2 failed, 3 skipped, 33 not running
+📦 os: 3 packages upgraded in 1 apt run(s), 1 reboot(s)
+⚠️ failures: failed runs: 1 (last 2026-11-24T04:02)
+projects: utils (1), db-mysql (1)
+Generated: 2026-11-29 10:53 CET
+```
+
+The numbers come from the `fleet-maintenance.service` journal of the last
+7 days (`Docker patching finished; …` and `Maintenance finished; …` lines) and
+from `/var/log/apt/history.log*`. Everything else stays on the host:
+
+```bash
+journalctl -u fleet-maintenance.service --since "7 days ago"
+/var/log/apt/history.log*
+```
+
+`weekly-patch-report --test` sends a two-line smoke test instead. `SINCE_DAYS`
+changes the window, `APT_HISTORY_GLOB` and `VERSION_FILE` exist for testing.
 
 ## Logs and state
 

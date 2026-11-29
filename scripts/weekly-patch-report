@@ -20,39 +20,128 @@ if [[ -z "${TELEGRAM_BOT_TOKEN:-}" || -z "${TELEGRAM_CHAT_ID:-}" ]]; then
 fi
 
 SERVER="${TELEGRAM_SERVER_NAME:-$(hostname)}"
-HOST="$(hostname)"
-SINCE="7 days ago"
+VERSION_FILE="${VERSION_FILE:-/usr/local/share/debian-fleet-patching/VERSION}"
+APT_HISTORY_GLOB="${APT_HISTORY_GLOB:-/var/log/apt/history.log*}"
+SINCE_DAYS="${SINCE_DAYS:-7}"
+VERSION="$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || echo unknown)"
 TEST=0
 [[ "${1:-}" == "--test" ]] && TEST=1
 
-DOCKER_LOG="$(journalctl -u fleet-maintenance.service --since "$SINCE" --no-pager -o cat 2>/dev/null | tail -35 || true)"
-APT_HISTORY="$(zgrep -h -E '^(Start-Date|Commandline|Install:|Upgrade:|Remove:|End-Date)' /var/log/apt/history.log* 2>/dev/null | tail -35 || true)"
-REBOOTS="$(last -x reboot -F 2>/dev/null | head -5 || true)"
-FAILURES="$(journalctl -u fleet-maintenance.service --since "$SINCE" -p err --no-pager -o cat 2>/dev/null | tail -15 || true)"
+SINCE="${SINCE_DAYS} days ago"
+JOURNAL="$(journalctl -u fleet-maintenance.service --since "$SINCE" --no-pager -o cat 2>/dev/null || true)"
 
-MESSAGE="📊 WEEKLY PATCHING REPORT
-SERVER: ${SERVER}
-HOSTNAME: ${HOST}
-PERIOD: Last 7 days
-GENERATED: $(date '+%Y-%m-%d %H:%M:%S %Z')
+# Sum "key=N" occurrences across every run of the period.
+sum_metric() {
+  printf '%s\n' "$JOURNAL" | grep -o "$1=[0-9]\+" | cut -d= -f2 | awk '{ total += $1 } END { print total + 0 }' || true
+}
 
---- DOCKER + OS MAINTENANCE ---
-${DOCKER_LOG:-No maintenance journal entries found}
+RUNS="$(printf '%s\n' "$JOURNAL" | grep -c 'Maintenance finished;' || true)"
+FAILED_RUNS="$(printf '%s\n' "$JOURNAL" | grep -c 'Maintenance finished;.*rc=[1-9]' || true)"
+UPDATED="$(sum_metric updated_projects)"
+PROJECT_FAILURES="$(sum_metric failed_projects)"
+SKIPPED="$(sum_metric skipped_projects)"
+IGNORED="$(sum_metric ignored_projects)"
 
---- ERRORS ---
-${FAILURES:-No systemd error-priority entries found}
+LAST_FAILURE="$(printf '%s\n' "$JOURNAL" | grep 'Maintenance finished;.*rc=[1-9]' |
+  grep -o '[0-9]\{4\}-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]' | tail -1 || true)"
 
---- APT PACKAGE HISTORY ---
-${APT_HISTORY:-No APT history found}
+FAILING_PROJECTS="$(printf '%s\n' "$JOURNAL" | grep -o 'FAILURE project=[^ :]*' |
+  cut -d= -f2 | sort | uniq -c | sort -rn | head -5 |
+  awk '{ printf "%s (%s), ", $2, $1 }' || true)"
+FAILING_PROJECTS="${FAILING_PROJECTS%, }"
 
---- RECENT REBOOTS ---
-${REBOOTS:-No reboot history found}"
+# Packages upgraded by the OS stage in the period, from the apt history.
+APT_SUMMARY="$(python3 - "$APT_HISTORY_GLOB" "$SINCE_DAYS" <<'PY' 2>/dev/null || true
+import datetime
+import glob
+import gzip
+import re
+import sys
+
+pattern, days = sys.argv[1], int(sys.argv[2])
+cutoff = datetime.datetime.now() - datetime.timedelta(days=days)
+start_re = re.compile(r'^Start-Date:\s+(.+)$')
+upgrade_re = re.compile(r'^Upgrade:\s+(.+)$')
+
+packages = 0
+runs = 0
+for path in sorted(glob.glob(pattern)):
+    opener = gzip.open if path.endswith(".gz") else open
+    try:
+        handle = opener(path, "rt", errors="replace")
+    except OSError:
+        continue
+    inside = False
+    with handle:
+        for line in handle:
+            match = start_re.match(line)
+            if match:
+                raw = " ".join(match.group(1).split())
+                try:
+                    started = datetime.datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    started = None
+                inside = bool(started and started >= cutoff)
+                if inside:
+                    runs += 1
+                continue
+            if inside:
+                upgrade = upgrade_re.match(line)
+                if upgrade:
+                    # Entries look like "pkg:arch (old, new)"; the version pair
+                    # itself contains a comma, so split on the entry boundary.
+                    entries = [item for item in re.split(r'\),\s*', upgrade.group(1)) if item.strip()]
+                    packages += len(entries)
+print(f"{packages} {runs}")
+PY
+)"
+APT_PACKAGES="${APT_SUMMARY%% *}"
+APT_RUNS="${APT_SUMMARY##* }"
+[[ "$APT_PACKAGES" =~ ^[0-9]+$ ]] || APT_PACKAGES=0
+[[ "$APT_RUNS" =~ ^[0-9]+$ ]] || APT_RUNS=0
+
+REBOOTS="$(last -x reboot -F 2>/dev/null | awk -v cutoff="$(date -d "$SINCE" '+%Y-%m-%d')" '
+  {
+    for (i = 1; i <= NF; i++) {
+      if ($i ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) {
+        if ($i >= cutoff) count++
+        break
+      }
+    }
+  }
+  END { print count + 0 }' || true)"
+[[ "$REBOOTS" =~ ^[0-9]+$ ]] || REBOOTS=0
+
+if (( RUNS == 0 )); then
+  SUMMARY="no run recorded yet"
+else
+  SUMMARY="${RUNS} run(s), $(( RUNS - FAILED_RUNS )) ok, ${FAILED_RUNS} failed"
+fi
+
+FAILURE_LINES="none"
+if (( FAILED_RUNS > 0 || PROJECT_FAILURES > 0 )); then
+  FAILURE_LINES=""
+  if (( FAILED_RUNS > 0 )); then
+    FAILURE_LINES="failed runs: ${FAILED_RUNS} (last ${LAST_FAILURE:-unknown})"
+  fi
+  if [[ -n "$FAILING_PROJECTS" ]]; then
+    FAILURE_LINES+=$'\n'"projects: ${FAILING_PROJECTS}"
+  fi
+fi
+
+MESSAGE="📊 WEEKLY PATCH REPORT
+${SERVER} · ${VERSION} · last ${SINCE_DAYS} days
+
+🔄 maintenance: ${SUMMARY}
+🐳 docker: ${UPDATED} updated, ${PROJECT_FAILURES} failed, ${SKIPPED} skipped, ${IGNORED} not running
+📦 os: ${APT_PACKAGES} packages upgraded in ${APT_RUNS} apt run(s), ${REBOOTS} reboot(s)
+⚠️ failures: ${FAILURE_LINES}
+Generated: $(date '+%Y-%m-%d %H:%M %Z')"
 
 if (( TEST )); then
   MESSAGE="🧪 TELEGRAM REPORT TEST
-SERVER: ${SERVER}
-HOSTNAME: ${HOST}
-The weekly patch report notification path is working."
+${SERVER} · ${VERSION}
+Weekly report path is working."
 fi
 
 # Telegram sendMessage has a 4096-character message limit.
