@@ -18,6 +18,7 @@ install -d -m 0750 /usr/local/sbin
 install -d -m 0750 /var/lib/docker-compose-patch
 install -d -m 0755 /usr/local/share/debian-fleet-patching
 install -m 0750 scripts/docker-compose-patch /usr/local/sbin/docker-compose-patch
+install -m 0750 scripts/daily-maintenance /usr/local/sbin/daily-maintenance
 install -m 0750 scripts/nightly-maintenance /usr/local/sbin/nightly-maintenance
 install -m 0750 scripts/weekly-patch-report /usr/local/sbin/weekly-patch-report
 install -m 0750 scripts/telegram-alert /usr/local/sbin/telegram-alert

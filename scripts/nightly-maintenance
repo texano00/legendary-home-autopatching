@@ -16,17 +16,33 @@ if [[ -z "${OS_MAINTENANCE_SCRIPT+x}" ]]; then
   OS_MAINTENANCE_SCRIPT="/usr/local/sbin/daily-maintenance"
 fi
 : "${OS_MAINTENANCE_REQUIRED:=0}"
+: "${STATE_ROOT:=/var/lib/docker-compose-patch}"
+OS_STATUS_FILE="${OS_STATUS_FILE:-${STATE_ROOT}/os-maintenance.status}"
+export OS_STATUS_FILE
 
 echo "===== $(date -Is) Docker Compose maintenance starting ====="
 docker_rc=0
 /usr/local/sbin/docker-compose-patch || docker_rc=$?
 
 os_rc=0
+os_reboot_required=0
+os_reboot_scheduled=0
 if [[ -z "$OS_MAINTENANCE_SCRIPT" ]]; then
   echo "===== $(date -Is) OS maintenance disabled (OS_MAINTENANCE_SCRIPT is empty) ====="
 elif [[ -x "$OS_MAINTENANCE_SCRIPT" ]]; then
+  rm -f "$OS_STATUS_FILE"
   echo "===== $(date -Is) OS maintenance starting: ${OS_MAINTENANCE_SCRIPT} ====="
   "$OS_MAINTENANCE_SCRIPT" || os_rc=$?
+  if [[ -r "$OS_STATUS_FILE" ]]; then
+    while IFS='=' read -r key value; do
+      case "$key" in
+        REBOOT_REQUIRED) os_reboot_required="${value:-0}" ;;
+        REBOOT_SCHEDULED) os_reboot_scheduled="${value:-0}" ;;
+      esac
+    done < "$OS_STATUS_FILE"
+  fi
+  [[ "$os_reboot_required" =~ ^[0-9]+$ ]] || os_reboot_required=0
+  [[ "$os_reboot_scheduled" =~ ^[0-9]+$ ]] || os_reboot_scheduled=0
 else
   echo "===== $(date -Is) OS maintenance skipped: ${OS_MAINTENANCE_SCRIPT} not found ====="
   if [[ "$OS_MAINTENANCE_REQUIRED" == "1" ]]; then
@@ -35,7 +51,7 @@ else
   fi
 fi
 
-echo "===== $(date -Is) Maintenance finished; docker_rc=${docker_rc}; os_rc=${os_rc} ====="
+echo "===== $(date -Is) Maintenance finished; docker_rc=${docker_rc}; os_rc=${os_rc}; reboot_required=${os_reboot_required}; os_reboots=${os_reboot_scheduled} ====="
 
 # Docker project failures already trigger immediate per-project Telegram alerts.
 # Return failure if either stage failed so systemd OnFailure can also alert.

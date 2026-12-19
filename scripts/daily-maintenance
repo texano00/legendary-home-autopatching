@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# daily-maintenance - OS patch stage: apt update, apt upgrade and managed reboot.
+#
+# Behaviour is configurable in /etc/default/docker-patch:
+#   OS_REBOOT_IF_REQUIRED     1 = schedule a reboot when /var/run/reboot-required
+#                             exists, 0 = only log and report that it is pending
+#   OS_REBOOT_DELAY_MINUTES   minutes to wait before rebooting (default 1) so the
+#                             nightly run can write its summary first
+set -Eeuo pipefail
+
+export DEBIAN_FRONTEND=noninteractive
+export LC_ALL=C.UTF-8
+
+CONFIG="${CONFIG:-/etc/default/docker-patch}"
+if [[ -r "$CONFIG" ]]; then
+  # shellcheck disable=SC1090
+  . "$CONFIG"
+fi
+: "${OS_REBOOT_IF_REQUIRED:=1}"
+: "${OS_REBOOT_DELAY_MINUTES:=1}"
+: "${STATE_ROOT:=/var/lib/docker-compose-patch}"
+
+# Overridable so the reboot path can be tested without touching system state.
+REBOOT_FLAG="${REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
+REBOOT_PKGS="${REBOOT_FLAG}.pkgs"
+STATUS_FILE="${OS_STATUS_FILE:-${STATE_ROOT}/os-maintenance.status}"
+
+DRY_RUN=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+  DRY_RUN=1
+fi
+
+log() { echo "[$(date '+%F %T')] $*"; }
+
+if [[ ! "$OS_REBOOT_DELAY_MINUTES" =~ ^[0-9]+$ ]]; then
+  log "WARNING: invalid OS_REBOOT_DELAY_MINUTES='${OS_REBOOT_DELAY_MINUTES}'; using 1"
+  OS_REBOOT_DELAY_MINUTES=1
+fi
+
+apt_update_rc=0
+apt_upgrade_rc=0
+reboot_required=0
+reboot_scheduled=0
+
+if (( DRY_RUN )); then
+  log "DRY-RUN: skipping apt-get update and apt-get upgrade"
+else
+  log "apt-get update starting"
+  apt-get -o DPkg::Lock::Timeout=600 update || apt_update_rc=$?
+
+  if (( apt_update_rc == 0 )); then
+    log "apt-get update finished; apt-get upgrade starting"
+    apt-get -y \
+      -o Dpkg::Options::=--force-confdef \
+      -o Dpkg::Options::=--force-confold \
+      -o DPkg::Lock::Timeout=600 \
+      upgrade || apt_upgrade_rc=$?
+    log "apt-get upgrade finished; rc=${apt_upgrade_rc}"
+  else
+    log "apt-get update failed (rc=${apt_update_rc}); skipping apt-get upgrade"
+  fi
+fi
+
+if [[ -e "$REBOOT_FLAG" ]]; then
+  reboot_required=1
+  if [[ -s "$REBOOT_PKGS" ]]; then
+    log "reboot required by: $(tr '\n' ' ' < "$REBOOT_PKGS")"
+  else
+    log "reboot required (${REBOOT_FLAG} present)"
+  fi
+fi
+
+if (( DRY_RUN )); then
+  if (( reboot_required )); then
+    log "DRY-RUN: would schedule a reboot (OS_REBOOT_IF_REQUIRED=${OS_REBOOT_IF_REQUIRED})"
+  fi
+elif (( reboot_required && OS_REBOOT_IF_REQUIRED == 1 )); then
+  log "reboot required; scheduling restart in ${OS_REBOOT_DELAY_MINUTES} minute(s)"
+  if command -v shutdown >/dev/null 2>&1; then
+    if shutdown -r "+${OS_REBOOT_DELAY_MINUTES}" "Reboot required after OS patching"; then
+      reboot_scheduled=1
+    fi
+  elif command -v systemd-run >/dev/null 2>&1 && (( OS_REBOOT_DELAY_MINUTES > 0 )); then
+    if systemd-run --quiet --collect --on-active="${OS_REBOOT_DELAY_MINUTES}m" \
+        systemctl reboot; then
+      reboot_scheduled=1
+    fi
+  elif command -v systemctl >/dev/null 2>&1; then
+    if systemctl --no-block reboot; then
+      reboot_scheduled=1
+    fi
+  fi
+  if (( reboot_scheduled == 0 )); then
+    log "ERROR: reboot is required but could not be scheduled"
+  fi
+fi
+
+write_status() {
+  mkdir -p "$STATE_ROOT" 2>/dev/null || true
+  local tmp="${STATUS_FILE}.tmp.$$"
+  if printf 'APT_UPDATE_RC=%s\nAPT_UPGRADE_RC=%s\nREBOOT_REQUIRED=%s\nREBOOT_SCHEDULED=%s\n' \
+      "$apt_update_rc" "$apt_upgrade_rc" "$reboot_required" "$reboot_scheduled" >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f "$tmp"
+  fi
+}
+write_status
+
+rc=0
+if (( apt_update_rc != 0 || apt_upgrade_rc != 0 )); then
+  rc=1
+fi
+if (( reboot_required && OS_REBOOT_IF_REQUIRED == 1 && ! DRY_RUN && reboot_scheduled == 0 )); then
+  rc=1
+fi
+
+log "OS maintenance finished; apt_update_rc=${apt_update_rc}; apt_upgrade_rc=${apt_upgrade_rc}; reboot_required=${reboot_required}; reboot_scheduled=${reboot_scheduled}"
+exit "$rc"

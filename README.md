@@ -155,6 +155,9 @@ in `EXCLUDE_PATHS` and projects without running containers are never queried.
     enabling automatic deployment.
 11. The fleet timer runs the Docker stage first and then the OS stage configured
     in `OS_MAINTENANCE_SCRIPT` (default `/usr/local/sbin/daily-maintenance`).
+    The bundled `daily-maintenance` runs `apt-get update`, then
+    `apt-get upgrade -y`, and schedules a reboot when `/var/run/reboot-required`
+    exists (`OS_REBOOT_IF_REQUIRED`, deferred by `OS_REBOOT_DELAY_MINUTES`).
     Leave it empty for Docker-only runs. A missing OS script is skipped with a
     warning unless `OS_MAINTENANCE_REQUIRED="1"`. If you keep the old
     standalone `daily-maintenance.timer`, disable it to avoid duplicate OS patch
@@ -170,9 +173,10 @@ in `EXCLUDE_PATHS` and projects without running containers are never queried.
   `docker compose config --format json`)
 - `skopeo`, `curl`, `python3` and `python3-yaml`
 - Outbound HTTPS access to Telegram and container registries
-- Optional: an OS update script (for example `/usr/local/sbin/daily-maintenance`)
-  if you want the nightly unit to patch the OS as well; see
-  `OS_MAINTENANCE_SCRIPT`
+- The bundled OS update script (`/usr/local/sbin/daily-maintenance`) if you want
+  the nightly unit to patch the OS as well; it runs `apt-get update` followed by
+  `apt-get upgrade -y` and manages a reboot when the system needs one (see
+  `OS_MAINTENANCE_SCRIPT`, `OS_REBOOT_IF_REQUIRED`, `OS_REBOOT_DELAY_MINUTES`)
 - A Telegram bot token and chat id. They live in `/etc/telegram-alert.conf`
   (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_SERVER_NAME`); `install.sh`
   creates that file with mode `0600` from `telegram-alert.conf.example` when it
@@ -258,6 +262,7 @@ Equivalent manual installation:
 sudo apt update
 sudo apt install -y skopeo jq curl python3 python3-yaml
 sudo install -d -m 0755 /usr/local/share/debian-fleet-patching
+sudo install -m 0750 scripts/daily-maintenance /usr/local/sbin/daily-maintenance
 sudo install -m 0750 scripts/docker-compose-patch /usr/local/sbin/docker-compose-patch
 sudo install -m 0750 scripts/nightly-maintenance /usr/local/sbin/nightly-maintenance
 sudo install -m 0750 scripts/weekly-patch-report /usr/local/sbin/weekly-patch-report
@@ -417,7 +422,9 @@ cd debian-fleet-patching-<version> && sudo ./install.sh
 | `TAG_CACHE_TTL` | `21600` | Cache registry tag listings for this many seconds (`0` disables) |
 | `SKOPEO_TIMEOUT` | `120` | Maximum seconds per registry tag listing before the repository is skipped |
 | `TELEGRAM_CONF` | `/etc/telegram-alert.conf` | Telegram credentials file used by all alerting scripts |
-| `OS_MAINTENANCE_SCRIPT` | `/usr/local/sbin/daily-maintenance` | OS updater run after the Docker stage; empty disables the stage |
+| `OS_MAINTENANCE_SCRIPT` | `/usr/local/sbin/daily-maintenance` | OS updater run after the Docker stage; empty d
+| `OS_REBOOT_IF_REQUIRED` | `1` | `1` = schedule a reboot when `/var/run/reboot-required` exists, `0` = only report it |
+| `OS_REBOOT_DELAY_MINUTES` | `1` | Delay before the scheduled reboot so the nightly summary is written first |isables the stage |
 | `OS_MAINTENANCE_REQUIRED` | `0` | `1` makes a missing OS updater fail the nightly run instead of skipping it |
 | `KEEP_BACKUPS_DAYS` | `30` | Backup retention in days, `0` disables pruning |
 
@@ -448,7 +455,7 @@ package lists:
 ```text
 📊 WEEKLY PATCH REPORT
 debian-websites · 1.6.1 · last 7 days
-
+ (1 scheduled by patching)
 🔄 maintenance: 3 run(s), 2 ok, 1 failed
 🐳 docker: 6 updated, 2 failed, 3 skipped, 33 not running
 📦 os: 3 packages upgraded in 1 apt run(s), 1 reboot(s)
@@ -456,8 +463,9 @@ debian-websites · 1.6.1 · last 7 days
 projects: utils (1), db-mysql (1)
 Generated: 2026-11-29 10:53 CET
 ```
-
-The numbers come from the `fleet-maintenance.service` journal of the last
+,
+including `os_reboots` scheduled by the OS stage) and from
+umbers come from the `fleet-maintenance.service` journal of the last
 7 days (`Docker patching finished; …` and `Maintenance finished; …` lines) and
 from `/var/log/apt/history.log*`. Everything else stays on the host:
 

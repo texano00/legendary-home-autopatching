@@ -73,8 +73,9 @@ jobs:
       - name: systemd units
         run: |
           set -euo pipefail
-          sudo install -m 0755 scripts/docker-compose-patch scripts/nightly-maintenance \
-            scripts/weekly-patch-report scripts/telegram-alert /usr/local/sbin/
+          sudo install -m 0755 scripts/docker-compose-patch scripts/daily-maintenance \
+            scripts/nightly-maintenance scripts/weekly-patch-report \
+            scripts/telegram-alert /usr/local/sbin/
           systemd-analyze verify --man=no systemd/*.service systemd/*.timer 2>&1 | tee verify.log
           if grep -Eq 'Invalid|Failed to (parse|load)' verify.log; then
             echo "systemd unit validation failed"

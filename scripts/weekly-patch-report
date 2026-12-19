@@ -111,6 +111,15 @@ REBOOTS="$(last -x reboot -F 2>/dev/null | awk -v cutoff="$(date -d "$SINCE" '+%
   }
   END { print count + 0 }' || true)"
 [[ "$REBOOTS" =~ ^[0-9]+$ ]] || REBOOTS=0
+OS_REBOOTS="$(sum_metric os_reboots)"
+[[ "$OS_REBOOTS" =~ ^[0-9]+$ ]] || OS_REBOOTS=0
+if (( REBOOTS < OS_REBOOTS )); then
+  REBOOTS="$OS_REBOOTS"
+fi
+PATCHING_REBOOT_NOTE=""
+if (( OS_REBOOTS > 0 )); then
+  PATCHING_REBOOT_NOTE=" (${OS_REBOOTS} scheduled by patching)"
+fi
 
 if (( RUNS == 0 )); then
   SUMMARY="no run recorded yet"
@@ -134,7 +143,7 @@ ${SERVER} · ${VERSION} · last ${SINCE_DAYS} days
 
 🔄 maintenance: ${SUMMARY}
 🐳 docker: ${UPDATED} updated, ${PROJECT_FAILURES} failed, ${SKIPPED} skipped, ${IGNORED} not running
-📦 os: ${APT_PACKAGES} packages upgraded in ${APT_RUNS} apt run(s), ${REBOOTS} reboot(s)
+📦 os: ${APT_PACKAGES} packages upgraded in ${APT_RUNS} apt run(s), ${REBOOTS} reboot(s)${PATCHING_REBOOT_NOTE}
 ⚠️ failures: ${FAILURE_LINES}
 Generated: $(date '+%Y-%m-%d %H:%M %Z')"
 
