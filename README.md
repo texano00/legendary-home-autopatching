@@ -136,13 +136,13 @@ Edit `/etc/default/docker-patch`:
 
 ## 🖥️ Proxmox Support
 
-For **Proxmox VE hosts**, a separate script is included:
+For **Proxmox VE hosts**, a separate script is included (run as root, no `sudo` needed):
 
 ```bash
-sudo install -m 0750 scripts/proxmox-maintenance /usr/local/sbin/proxmox-maintenance
-sudo install -m 0644 systemd/proxmox-maintenance.* /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now proxmox-maintenance.timer
+install -m 0750 scripts/proxmox-maintenance /usr/local/sbin/proxmox-maintenance
+install -m 0644 systemd/proxmox-maintenance.* /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now proxmox-maintenance.timer
 ```
 
 It uses `apt-get dist-upgrade`, counts running VMs, and uses a **15-minute**
