@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# proxmox-maintenance - Proxmox host OS update stage: apt update, apt
+# dist-upgrade and managed reboot with VM migration awareness.
+#
+# Behaviour is configurable in /etc/default/docker-patch:
+#   OS_REBOOT_IF_REQUIRED     1 = schedule a reboot when /var/run/reboot-required
+#                             exists, 0 = only log and report that it is pending
+#   OS_REBOOT_DELAY_MINUTES   minutes to wait before rebooting (default 15) so
+#                             VMs/containers can be migrated or shut down
+set -Eeuo pipefail
+
+export DEBIAN_FRONTEND=noninteractive
+export LC_ALL=C.UTF-8
+
+CONFIG="${CONFIG:-/etc/default/docker-patch}"
+if [[ -r "$CONFIG" ]]; then
+  # shellcheck disable=SC1090
+  . "$CONFIG"
+fi
+: "${OS_REBOOT_IF_REQUIRED:=1}"
+: "${OS_REBOOT_DELAY_MINUTES:=15}"
+: "${STATE_ROOT:=/var/lib/docker-compose-patch}"
+
+REBOOT_FLAG="${REBOOT_REQUIRED_FILE:-/var/run/reboot-required}"
+REBOOT_PKGS="${REBOOT_FLAG}.pkgs"
+STATUS_FILE="${OS_STATUS_FILE:-${STATE_ROOT}/os-maintenance.status}"
+
+DRY_RUN=0
+if [[ "${1:-}" == "--dry-run" ]]; then
+  DRY_RUN=1
+fi
+
+log() { echo "[$(date '+%F %T')] $*"; }
+
+if [[ ! "$OS_REBOOT_DELAY_MINUTES" =~ ^[0-9]+$ ]]; then
+  log "WARNING: invalid OS_REBOOT_DELAY_MINUTES='${OS_REBOOT_DELAY_MINUTES}'; using 15"
+  OS_REBOOT_DELAY_MINUTES=15
+fi
+
+apt_update_rc=0
+apt_upgrade_rc=0
+reboot_required=0
+reboot_scheduled=0
+running_guests=0
+
+# Count running VMs and containers before proceeding.
+if command -v qm >/dev/null 2>&1; then
+  running_guests=$(qm list 2>/dev/null | awk 'NR>1 && $2=="running" {count++} END {print count+0}')
+  running_guests=$((running_guests + $(pct list 2>/dev/null | awk 'NR>1 && $2=="running" {count++} END {print count+0}')))
+fi
+
+if (( DRY_RUN )); then
+  log "DRY-RUN: skipping apt-get update and apt-get dist-upgrade"
+else
+  log "apt-get update starting"
+  apt-get -o DPkg::Lock::Timeout=600 update || apt_update_rc=$?
+
+  if (( apt_update_rc == 0 )); then
+    log "apt-get update finished; apt-get dist-upgrade starting"
+    apt-get -y \
+      -o Dpkg::Options::=--force-confdef \
+      -o Dpkg::Options::=--force-confold \
+      -o DPkg::Lock::Timeout=600 \
+      dist-upgrade || apt_upgrade_rc=$?
+    log "apt-get dist-upgrade finished; rc=${apt_upgrade_rc}"
+  else
+    log "apt-get update failed (rc=${apt_update_rc}); skipping apt-get dist-upgrade"
+  fi
+fi
+
+if [[ -e "$REBOOT_FLAG" ]]; then
+  reboot_required=1
+  if [[ -s "$REBOOT_PKGS" ]]; then
+    log "reboot required by: $(tr '\n' ' ' < "$REBOOT_PKGS")"
+  else
+    log "reboot required (${REBOOT_FLAG} present)"
+  fi
+fi
+
+if (( DRY_RUN )); then
+  if (( reboot_required )); then
+    log "DRY-RUN: would schedule a reboot (OS_REBOOT_IF_REQUIRED=${OS_REBOOT_IF_REQUIRED})"
+    log "DRY-RUN: ${running_guests} guest(s) running; ${OS_REBOOT_DELAY_MINUTES}min delay for migration"
+  fi
+elif (( reboot_required && OS_REBOOT_IF_REQUIRED == 1 )); then
+  log "reboot required; ${running_guests} guest(s) currently running"
+  log "scheduling restart in ${OS_REBOOT_DELAY_MINUTES} minute(s)"
+  if command -v shutdown >/dev/null 2>&1; then
+    if shutdown -r "+${OS_REBOOT_DELAY_MINUTES}" "Reboot required after Proxmox OS patching"; then
+      reboot_scheduled=1
+    fi
+  elif command -v systemd-run >/dev/null 2>&1 && (( OS_REBOOT_DELAY_MINUTES > 0 )); then
+    if systemd-run --quiet --collect --on-active="${OS_REBOOT_DELAY_MINUTES}m" \
+        systemctl reboot; then
+      reboot_scheduled=1
+    fi
+  elif command -v systemctl >/dev/null 2>&1; then
+    if systemctl --no-block reboot; then
+      reboot_scheduled=1
+    fi
+  fi
+  if (( reboot_scheduled == 0 )); then
+    log "ERROR: reboot is required but could not be scheduled"
+  fi
+fi
+
+write_status() {
+  mkdir -p "$STATE_ROOT" 2>/dev/null || true
+  local tmp="${STATUS_FILE}.tmp.$$"
+  if printf 'APT_UPDATE_RC=%s\nAPT_UPGRADE_RC=%s\nREBOOT_REQUIRED=%s\nREBOOT_SCHEDULED=%s\nRUNNING_GUESTS=%s\n' \
+      "$apt_update_rc" "$apt_upgrade_rc" "$reboot_required" "$reboot_scheduled" "$running_guests" >"$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || rm -f "$tmp"
+  fi
+}
+write_status
+
+rc=0
+if (( apt_update_rc != 0 || apt_upgrade_rc != 0 )); then
+  rc=1
+fi
+if (( reboot_required && OS_REBOOT_IF_REQUIRED == 1 && ! DRY_RUN && reboot_scheduled == 0 )); then
+  rc=1
+fi
+
+log "Proxmox maintenance finished; apt_update_rc=${apt_update_rc}; apt_upgrade_rc=${apt_upgrade_rc}; reboot_required=${reboot_required}; reboot_scheduled=${reboot_scheduled}; running_guests=${running_guests}"
+exit "$rc"

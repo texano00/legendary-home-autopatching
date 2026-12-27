@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 820" font-family="'Segoe UI', Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="docker" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0891b2"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="os" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#a855f7"/>
+    </linearGradient>
+    <linearGradient id="alert" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+    <linearGradient id="success" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#16a34a"/>
+      <stop offset="100%" stop-color="#22c55e"/>
+    </linearGradient>
+    <linearGradient id="rollback" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <filter id="shadow">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-opacity="0.3"/>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="900" height="820" rx="16" fill="url(#bg)"/>
+
+  <!-- Title -->
+  <text x="450" y="45" text-anchor="middle" fill="#e2e8f0" font-size="24" font-weight="bold">🏠 Legendary Home Autopatching</text>
+  <text x="450" y="68" text-anchor="middle" fill="#94a3b8" font-size="14">What happens every night at 04:00 inside your server</text>
+
+  <!-- Server box -->
+  <rect x="30" y="85" width="840" height="720" rx="12" fill="none" stroke="#334155" stroke-width="2" stroke-dasharray="8,4"/>
+  <text x="450" y="110" text-anchor="middle" fill="#64748b" font-size="12">🏰 Your Server (debian-media-001)</text>
+
+  <!-- ===== TIMER ===== -->
+  <rect x="350" y="130" width="200" height="50" rx="25" fill="#334155" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="450" y="155" text-anchor="middle" fill="#f1f5f9" font-size="14" font-weight="bold">⏰ 04:00 daily</text>
+  <text x="450" y="170" text-anchor="middle" fill="#94a3b8" font-size="10">systemd timer fires</text>
+
+  <!-- Arrow: Timer → Docker -->
+  <line x1="450" y1="180" x2="450" y2="210" stroke="#475569" stroke-width="2" marker-end="url(#arrowGray)"/>
+
+  <!-- ===== DOCKER STAGE ===== -->
+  <rect x="150" y="215" width="600" height="44" rx="8" fill="url(#docker)" filter="url(#shadow)"/>
+  <text x="450" y="238" text-anchor="middle" fill="#fff" font-size="16" font-weight="bold">🐳 Docker Stage — docker-compose-patch</text>
+  <text x="450" y="252" text-anchor="middle" fill="#cffafe" font-size="11">Scan projects → Check registry → Apply updates → Verify</text>
+
+  <!-- Arrow down -->
+  <line x1="450" y1="259" x2="450" y2="280" stroke="#475569" stroke-width="2"/>
+
+  <!-- ===== DISCOVER PROJECTS ===== -->
+  <rect x="200" y="285" width="500" height="65" rx="8" fill="#1e293b" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="450" y="308" text-anchor="middle" fill="#f1f5f9" font-size="13" font-weight="bold">🔍 1. Discover Projects</text>
+  <text x="450" y="326" text-anchor="middle" fill="#94a3b8" font-size="11">Scan /home/mandalorian/ for docker-compose*.yml files</text>
+  <text x="450" y="342" text-anchor="middle" fill="#94a3b8" font-size="11">Skip excluded paths &amp; stopped stacks</text>
+
+  <!-- Arrow: Discover → Backup -->
+  <line x1="450" y1="350" x2="450" y2="375" stroke="#475569" stroke-width="2"/>
+
+  <!-- ===== BACKUP + ROLLBACK ===== -->
+  <rect x="200" y="380" width="500" height="65" rx="8" fill="#1e293b" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="450" y="403" text-anchor="middle" fill="#f1f5f9" font-size="13" font-weight="bold">💾 2. Backup &amp; Create Rollback Point</text>
+  <text x="450" y="421" text-anchor="middle" fill="#94a3b8" font-size="11">Backup compose.yml + .env → Pin current images by digest</text>
+  <text x="450" y="437" text-anchor="middle" fill="#94a3b8" font-size="11">→ Generate rollback override file</text>
+
+  <!-- Arrow: Backup → Update -->
+  <line x1="450" y1="445" x2="450" y2="470" stroke="#475569" stroke-width="2"/>
+
+  <!-- ===== UPDATE IMAGES ===== -->
+  <rect x="200" y="475" width="500" height="65" rx="8" fill="#1e293b" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="450" y="498" text-anchor="middle" fill="#f1f5f9" font-size="13" font-weight="bold">⬆️ 3. Update Image Tags</text>
+  <text x="450" y="516" text-anchor="middle" fill="#94a3b8" font-size="11">Query registry (skopeo) for newer patch versions</text>
+  <text x="450" y="532" text-anchor="middle" fill="#94a3b8" font-size="11">immich-server: v1.120.0 → v1.120.1  (same major.minor)</text>
+
+  <!-- Arrow: Update → Pull & Restart -->
+  <line x1="450" y1="540" x2="450" y2="565" stroke="#475569" stroke-width="2"/>
+
+  <!-- ===== PULL + RESTART ===== -->
+  <rect x="200" y="570" width="500" height="65" rx="8" fill="#1e293b" stroke="#475569" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="450" y="593" text-anchor="middle" fill="#f1f5f9" font-size="13" font-weight="bold">🔄 4. Pull Images &amp; Restart Containers</text>
+  <text x="450" y="611" text-anchor="middle" fill="#94a3b8" font-size="11">docker compose pull → docker compose up -d</text>
+  <text x="450" y="627" text-anchor="middle" fill="#94a3b8" font-size="11">Wait 60s — verify all containers stay running</text>
+
+  <!-- Arrow split: success (left) / failure (right) -->
+  <line x1="350" y1="635" x2="200" y2="670" stroke="#16a34a" stroke-width="2"/>
+  <line x1="550" y1="635" x2="700" y2="670" stroke="#dc2626" stroke-width="2"/>
+
+  <!-- ===== SUCCESS ===== -->
+  <rect x="50" y="670" width="300" height="55" rx="8" fill="url(#success)" filter="url(#shadow)"/>
+  <text x="200" y="694" text-anchor="middle" fill="#fff" font-size="14" font-weight="bold">✅ Patching Succeeded</text>
+  <text x="200" y="712" text-anchor="middle" fill="#dcfce7" font-size="11">Telegram: success notification sent</text>
+
+  <!-- ===== FAILURE / ROLLBACK ===== -->
+  <rect x="550" y="670" width="300" height="55" rx="8" fill="url(#rollback)" filter="url(#shadow)"/>
+  <text x="700" y="694" text-anchor="middle" fill="#fff" font-size="14" font-weight="bold">❌ Failure → Rollback</text>
+  <text x="700" y="712" text-anchor="middle" fill="#fef3c7" font-size="11">Restore originals → Deploy digest-pinned images</text>
+
+  <!-- Arrow: Success → OS -->
+  <line x1="200" y1="725" x2="200" y2="755" stroke="#16a34a" stroke-width="2"/>
+  <line x1="200" y1="755" x2="450" y2="755" stroke="#475569" stroke-width="2"/>
+  <line x1="450" y1="755" x2="450" y2="770" stroke="#475569" stroke-width="2"/>
+
+  <!-- ===== OS STAGE ===== -->
+  <rect x="150" y="770" width="600" height="44" rx="8" fill="url(#os)" filter="url(#shadow)"/>
+  <text x="450" y="793" text-anchor="middle" fill="#fff" font-size="16" font-weight="bold">📦 OS Stage — apt-get update &amp; upgrade</text>
+  <text x="450" y="807" text-anchor="middle" fill="#ede9fe" font-size="11">If kernel updated → reboot after 1 minute</text>
+
+  <!-- Arrow from failure to OS (bypass) -->
+  <line x1="700" y1="725" x2="700" y2="755" stroke="#d97706" stroke-width="2"/>
+  <line x1="700" y1="755" x2="450" y2="755" stroke="#475569" stroke-width="2" stroke-dasharray="6,3"/>
+
+  <!-- Bottom arrow for OS stage done -->
+  <line x1="450" y1="814" x2="450" y2="830" stroke="#475569" stroke-width="2"/>
+
+  <!-- Arrow markers -->
+  <defs>
+    <marker id="arrowGray" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0,0 L10,5 L0,10 Z" fill="#475569"/>
+    </marker>
+  </defs>
+</svg>

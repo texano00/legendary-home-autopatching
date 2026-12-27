@@ -20,6 +20,7 @@ install -d -m 0755 /usr/local/share/debian-fleet-patching
 install -m 0750 scripts/docker-compose-patch /usr/local/sbin/docker-compose-patch
 install -m 0750 scripts/daily-maintenance /usr/local/sbin/daily-maintenance
 install -m 0750 scripts/nightly-maintenance /usr/local/sbin/nightly-maintenance
+install -m 0750 scripts/proxmox-maintenance /usr/local/sbin/proxmox-maintenance
 install -m 0750 scripts/weekly-patch-report /usr/local/sbin/weekly-patch-report
 install -m 0750 scripts/telegram-alert /usr/local/sbin/telegram-alert
 install -m 0750 scripts/upgrade /usr/local/sbin/docker-patch-upgrade

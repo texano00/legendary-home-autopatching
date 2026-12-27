@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly Proxmox host OS patching
+Wants=network-online.target
+After=network-online.target
+OnFailure=telegram-alert@%N.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/proxmox-maintenance
+TimeoutStartSec=infinity
